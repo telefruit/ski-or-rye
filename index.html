@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ski or Rye – Familien-Ski &amp; Après-Ski am TV</title>
+    <meta
+      name="description"
+      content="Festliches 3D-Familien-Skispiel für den TV im Retro-Geist von Ski or Die: mit ESP32 & MPU6050 Balance-Board, 16 Charakteren, witzigen Frisuren, KI-Gegnern, Flutlicht-Nachtpisten, Schlepplift-Pannen und Après-Ski."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230ea5e9'/%3E%3Cpath d='M10 48L28 18l10 16 6-8 10 22z' fill='%23ffffff'/%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <canvas id="game-canvas" aria-label="3D-Skiszene"></canvas>
+
+    <!-- Top-Leiste -->
+    <header id="utility-bar" class="utility-bar">
+      <div class="utility-brand">
+        <span class="utility-logo">⛷️ Ski or Rye</span>
+      </div>
+      <div class="utility-actions">
+        <div id="lang-switcher" class="lang-switcher" role="group" aria-label="Sprache / Language">
+          <button class="lang-btn" type="button" data-lang="de" title="Deutsch">🇩🇪<span>DE</span></button>
+          <button class="lang-btn" type="button" data-lang="en" title="English">🇬🇧<span>EN</span></button>
+          <button class="lang-btn" type="button" data-lang="fr" title="Français">🇫🇷<span>FR</span></button>
+          <button class="lang-btn" type="button" data-lang="it" title="Italiano">🇮🇹<span>IT</span></button>
+          <button class="lang-btn" type="button" data-lang="nl" title="Nederlands">🇳🇱<span>NL</span></button>
+        </div>
+        <button
+          id="btn-board-status"
+          class="util-btn"
+          type="button"
+          title="ESP32 Balance-Board & Kalibrierung"
+          data-i18n-title="util.boardTitle"
+        >
+          <span id="board-status-dot" class="status-dot dot-neutral"></span>
+          <span id="board-status-label" data-i18n="board.statusDefault">Board / Tastatur</span>
+        </button>
+        <button
+          id="btn-camera-mode"
+          class="util-btn"
+          type="button"
+          title="Kameraperspektive wechseln (Taste C)"
+          data-i18n-title="util.cameraTitle"
+        >
+          <span>📷</span>
+          <span id="camera-mode-label" class="util-text">Kamera: Nah</span>
+        </button>
+        <button
+          id="btn-quality-mode"
+          class="util-btn"
+          type="button"
+          title="Grafikqualität umschalten"
+          data-i18n-title="util.qualityTitle"
+        >
+          <span>✨</span>
+          <span id="quality-mode-label" class="util-text">Grafik: Hoch</span>
+        </button>
+        <button
+          id="btn-sound-toggle"
+          class="util-btn"
+          type="button"
+          title="Ton an/aus"
+          data-i18n-title="util.soundTitle"
+        >
+          <span id="sound-icon">🔊</span>
+          <span class="util-text" data-i18n="util.sound">Ton</span>
+        </button>
+        <button
+          id="btn-fullscreen"
+          class="util-btn"
+          type="button"
+          title="TV-Vollbild umschalten"
+          data-i18n-title="util.fullscreenTitle"
+        >
+          <span>⛶</span>
+          <span class="util-text" data-i18n="util.fullscreen">Vollbild</span>
+        </button>
+      </div>
+    </header>
+
+    <main id="app-screens">
+      <!-- 1) Titelbildschirm -->
+      <section id="screen-title" class="screen screen-title active">
+        <div class="title-card glass-panel">
+          <p class="title-kicker" data-i18n="title.kicker">
+            Weihnachts-Edition · Balance-Board, Schlepplift &amp; Après-Ski
+          </p>
+          <h1>Ski or Rye</h1>
+          <p class="title-subtitle" data-i18n="title.subtitle">
+            Erstelle deine eigenen Ski-Charaktere mit witzigen Frisuren &amp; Zöpfen,
+            tritt gegen Familie oder Computer-Gegner an, wechsle am Schlepplift aufs Board
+            und feiere danach an der Après-Ski-Schirmbar!
+          </p>
+          <div class="title-actions">
+            <button id="btn-start-game" class="btn btn-primary btn-lg" type="button" data-i18n="title.start">
+              Spiel starten
+            </button>
+            <button id="btn-manage-profiles" class="btn btn-secondary btn-lg" type="button" data-i18n="title.profiles">
+              Spieler &amp; Scores
+            </button>
+            <button id="btn-open-cal-title" class="btn btn-ghost btn-lg" type="button" data-i18n="title.cal">
+              Board einrichten
+            </button>
+          </div>
+          <p class="controls-hint" data-i18n-html="title.controlsHintHtml">
+            Steuerung: <strong>ESP32 Balance-Board</strong> per USB · oder <strong>Pfeiltasten / WASD</strong> (↑ Hocke, ↓ Bremsen)
+          </p>
+          <div class="title-donate-row">
+            <button id="btn-donate-title" class="btn-jagertee-tip" type="button" data-i18n="title.donateBtn">
+              🥃 Spendier uns einen Jagertee!
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2) Spieler-Verwaltung & Charakter-Studio -->
+      <section id="screen-profiles" class="screen screen-profiles">
+        <div class="setup-layout">
+          <div class="glass-panel roster-panel">
+            <div class="panel-header">
+              <h2 data-i18n="profiles.title">Spieler &amp; Scores</h2>
+              <button id="btn-create-profile" class="btn btn-primary btn-sm" type="button" data-i18n="profiles.newBtn">
+                + Neuer Spieler
+              </button>
+            </div>
+            <p class="panel-note" data-i18n="profiles.note">Alle Spieler &amp; Punkte werden automatisch gespeichert.</p>
+            <div id="profile-roster-list" class="roster-list"></div>
+          </div>
+
+          <div class="glass-panel editor-panel">
+            <div class="editor-top">
+              <div class="avatar-stage">
+                <canvas id="avatar-preview-canvas" width="220" height="235"></canvas>
+                <div id="avatar-preview-caption" class="avatar-preview-caption"></div>
+                <button id="btn-random-look" class="btn btn-secondary btn-xs" type="button" data-i18n="profiles.randomLook">
+                  🎲 Zufalls-Look!
+                </button>
+              </div>
+
+              <div class="editor-fields">
+                <div class="field-group">
+                  <label class="field-label" for="input-profile-name" data-i18n="profiles.nameLabel">
+                    Name des Spielers
+                  </label>
+                  <input
+                    id="input-profile-name"
+                    class="text-input"
+                    type="text"
+                    maxlength="16"
+                    placeholder="Name eingeben..."
+                    data-i18n-placeholder="profiles.namePlaceholder"
+                  />
+                </div>
+
+                <div class="field-group">
+                  <span class="field-label" data-i18n="profiles.tierLabel">
+                    Fahrstufe (Fairness für Groß &amp; Klein)
+                  </span>
+                  <div id="tier-selector" class="tier-selector"></div>
+                </div>
+
+                <div id="profile-stats-bar" class="profile-stats-bar"></div>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <div class="panel-header">
+                <span class="field-label" data-i18n="profiles.charLabel">Charakter wählen (16 Figuren)</span>
+                <div id="avatar-cat-tabs" class="cat-tabs"></div>
+              </div>
+              <div id="avatar-grid" class="avatar-grid"></div>
+            </div>
+
+            <div class="hair-editor-split">
+              <div class="field-group">
+                <span class="field-label" data-i18n="profiles.hairLabel">Frisur &amp; Zöpfe (10 Styles)</span>
+                <div id="hair-style-grid" class="hair-style-grid"></div>
+              </div>
+              <div class="field-group">
+                <span class="field-label" data-i18n="profiles.colorLabel">Haarfarbe (inkl. Regenbogen!)</span>
+                <div id="hair-color-grid" class="hair-color-grid"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <button id="btn-profiles-back" class="btn btn-ghost" type="button" data-i18n="profiles.back">
+            ← Zurück
+          </button>
+          <button id="btn-profiles-start-game" class="btn btn-primary btn-lg" type="button" data-i18n="profiles.next">
+            Weiter zum Spielstart →
+          </button>
+        </div>
+      </section>
+
+      <!-- 3) Schritt 1 beim Spielstart: Teilnehmer, Computer-Gegner & Rennort -->
+      <section id="screen-match-setup" class="screen screen-match-setup">
+        <div class="match-setup-grid">
+          <div class="glass-panel setup-col">
+            <div class="panel-header">
+              <h2 data-i18n="setup.humanHeading">1. Wer fährt mit?</h2>
+              <button id="btn-setup-edit-profiles" class="btn btn-secondary btn-xs" type="button" data-i18n="setup.manageBtn">
+                Spieler verwalten
+              </button>
+            </div>
+            <p class="panel-note" data-i18n="setup.humanNote">Wähle ein oder mehrere Familienmitglieder aus.</p>
+            <div id="setup-human-list" class="toggle-card-list"></div>
+          </div>
+
+          <div class="glass-panel setup-col">
+            <div class="panel-header">
+              <h2 data-i18n="setup.aiHeading">2. Computer-Gegner</h2>
+              <span id="setup-ai-count" class="count-pill">0 gewählt</span>
+            </div>
+            <p class="panel-note" data-i18n="setup.aiNote">Fahren sichtbar live auf der Piste mit (optional).</p>
+            <div id="setup-ai-list" class="toggle-card-list"></div>
+          </div>
+
+          <div class="glass-panel setup-col">
+            <div class="panel-header">
+              <h2 data-i18n="setup.worldHeading">3. Wo wird gefahren?</h2>
+            </div>
+            <p class="panel-note" data-i18n="setup.worldNote">Klicke eine Welt für Live-Vorschau im Hintergrund.</p>
+            <div id="setup-world-list" class="world-pick-list"></div>
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <button id="btn-setup-back" class="btn btn-ghost" type="button" data-i18n="setup.back">← Start</button>
+          <button id="btn-setup-next" class="btn btn-primary btn-lg" type="button" data-i18n="setup.next">
+            Weiter: Training oder Turnier →
+          </button>
+        </div>
+      </section>
+
+      <!-- 4) Schritt 2 beim Spielstart: Training oder Turnier -->
+      <section id="screen-mode-select" class="screen screen-mode-select">
+        <div class="mode-container">
+          <div id="mode-summary-bar" class="glass-panel mode-summary-bar"></div>
+
+          <div class="mode-cards-grid">
+            <div id="card-mode-training" class="glass-panel mode-card">
+              <div class="mode-card-head">
+                <span class="mode-kicker" data-i18n="mode.trainKicker">Einzelne Abfahrt</span>
+                <h2 data-i18n="mode.trainTitle">Einfaches Training</h2>
+                <p class="panel-note" data-i18n="mode.trainNote">Übe eine beliebige Piste in deiner gewählten Welt.</p>
+              </div>
+              <div id="training-slope-list" class="training-slope-list"></div>
+              <button id="btn-launch-training" class="btn btn-primary btn-lg mode-launch-btn" type="button" data-i18n="mode.trainLaunch">
+                Training starten! ⛷️
+              </button>
+            </div>
+
+            <div id="card-mode-tournament" class="glass-panel mode-card">
+              <div class="mode-card-head">
+                <span class="mode-kicker" data-i18n="mode.tourKicker">Mehrere Etappen &amp; Pokal</span>
+                <h2 data-i18n="mode.tourTitle">Familien-Turnier</h2>
+                <p class="panel-note" data-i18n="mode.tourNote">
+                  Sammle über mehrere Abfahrten Punkte für den großen Pokal!
+                </p>
+              </div>
+              <div id="tournament-format-tabs" class="tournament-format-tabs"></div>
+              <div id="tournament-stages-preview" class="tournament-stages-preview"></div>
+              <div class="apres-option-box">
+                <label class="check-row apres-check-title">
+                  <input id="chk-apres-ski" type="checkbox" checked />
+                  <span data-i18n="mode.apresCheckTitle">🍻 Après-Ski &amp; Schlepplift-Pannen aktivieren</span>
+                </label>
+                <p class="apres-option-note" data-i18n="mode.apresCheckNote">
+                  Zufällige Lift-Abflüge &amp; Jagertee-Trinkspiel (Kids: Kinderpunsch).
+                </p>
+                <div id="apres-intensity-bar" class="apres-intensity-bar"></div>
+              </div>
+              <button id="btn-launch-tournament" class="btn btn-primary btn-lg mode-launch-btn" type="button" data-i18n="mode.tourLaunch">
+                Turnier starten! 🏆
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="screen-footer">
+          <button id="btn-mode-back" class="btn btn-ghost" type="button" data-i18n="mode.back">
+            ← Teilnehmer &amp; Ort ändern
+          </button>
+        </div>
+      </section>
+
+      <!-- 5) Schlepplift-Fahrerwechsel -->
+      <section id="screen-lift" class="screen screen-lift">
+        <div id="lift-top-banner" class="lift-top-banner glass-panel">
+          <span id="lift-tag" class="lift-tag" data-i18n="lift.tag">Schlepplift · Fahrerwechsel</span>
+          <h2 id="lift-next-title">Nächster Fahrer: Lotta</h2>
+          <p id="lift-best-hint" class="lift-best-hint"></p>
+        </div>
+
+        <div class="lift-bottom-panel glass-panel">
+          <div class="lift-board-prompt">
+            <h3 id="lift-prompt-heading" data-i18n="lift.promptHeading">Bitte jetzt aufs Board stellen!</h3>
+            <p id="lift-status-text" data-i18n-html="lift.statusHtml">
+              Steh ruhig in der Mitte des Boards – oder drücke <strong>Leertaste</strong> zum Starten.
+            </p>
+          </div>
+
+          <div class="lift-gauge-wrap">
+            <div class="tilt-bar-track lift-track">
+              <div class="tilt-center-zone"></div>
+              <div id="lift-tilt-marker" class="tilt-marker"></div>
+            </div>
+            <div class="autostart-bar-wrap">
+              <div id="lift-autostart-fill" class="autostart-fill"></div>
+            </div>
+          </div>
+
+          <div class="lift-actions">
+            <button id="btn-lift-to-apres" class="btn btn-warm btn-lg" type="button" data-i18n="lift.btnApres" hidden>
+              🍻 Ab an die Schirmbar (Trinken!)
+            </button>
+            <button id="btn-lift-go" class="btn btn-primary btn-lg" type="button" data-i18n="lift.btnGo">
+              Jetzt starten! (Leertaste)
+            </button>
+            <button id="btn-lift-hold" class="btn btn-ghost" type="button" data-i18n="lift.btnHold">
+              Warten (Pause)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6) In-Run HUD & Countdown -->
+      <section id="screen-hud" class="screen screen-hud">
+        <div class="hud-top">
+          <div class="hud-card hud-player">
+            <span id="hud-avatar-emoji" class="hud-emoji">⛷️</span>
+            <div>
+              <div id="hud-player-name" class="hud-player-name">Lotta</div>
+              <div id="hud-slope-name" class="hud-slope-sub">Zwerge-Piste</div>
+              <div id="hud-mode-badge" class="hud-mode-sub"></div>
+            </div>
+          </div>
+
+          <div class="hud-card hud-timer-card">
+            <div id="hud-timer" class="hud-timer">00:00.00</div>
+            <div id="hud-ghost-split" class="hud-split"></div>
+          </div>
+
+          <div class="hud-card hud-stats">
+            <div class="hud-stat-row">
+              <span class="hud-stat-label" data-i18n="hud.speedLabel">Tempo</span>
+              <span id="hud-speed" class="hud-stat-val">0 km/h</span>
+            </div>
+            <div class="hud-stat-row">
+              <span class="hud-stat-label" data-i18n="hud.gatesLabel">Tore</span>
+              <span id="hud-gates" class="hud-stat-val">0 / 0</span>
+            </div>
+            <div class="hud-progress-track">
+              <div id="hud-progress-fill" class="hud-progress-fill"></div>
+            </div>
+            <button id="btn-hud-pause" class="btn btn-ghost btn-xs" type="button" data-i18n="hud.pauseBtn">
+              Pause (Esc)
+            </button>
+          </div>
+        </div>
+
+        <div id="hud-toast" class="hud-toast" aria-live="polite"></div>
+        <div id="countdown-banner" class="countdown-banner"></div>
+
+        <div id="hud-offpiste-card" class="glass-panel offpiste-card" hidden>
+          <p id="offpiste-kicker" class="offpiste-kicker"></p>
+          <h2 id="offpiste-title"></h2>
+          <p id="offpiste-quip" class="offpiste-quip"></p>
+          <div class="offpiste-actions">
+            <button id="btn-offpiste-apres" class="btn btn-warm btn-lg" type="button"></button>
+            <button id="btn-offpiste-resume" class="btn btn-secondary btn-lg" type="button" hidden></button>
+          </div>
+        </div>
+
+        <div id="hud-edge-warning" class="hud-edge-warning" hidden></div>
+
+        <div class="hud-bottom">
+          <div class="hud-balance-bar glass-panel">
+            <span class="bal-label" data-i18n="hud.balLeft">L</span>
+            <div class="tilt-bar-track">
+              <div class="tilt-center-zone"></div>
+              <div id="hud-tilt-marker" class="tilt-marker"></div>
+            </div>
+            <span class="bal-label" data-i18n="hud.balRight">R</span>
+            <span id="hud-pitch-badge" class="pitch-badge">Carving</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7) Lauf-Ergebnis -->
+      <section id="screen-finish" class="screen screen-finish">
+        <div class="glass-panel finish-card">
+          <p id="finish-kicker" class="finish-kicker">Im Ziel!</p>
+          <h2 id="finish-player-title">Lotta meistert die Piste!</h2>
+
+          <div class="finish-metrics">
+            <div class="metric-box">
+              <span class="metric-label" data-i18n="finish.rawTime">Fahrzeit</span>
+              <span id="finish-raw-time" class="metric-val">00:34.20</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label" data-i18n="finish.gateBonus">Tor-Bonus</span>
+              <span id="finish-gate-bonus" class="metric-val bonus">-4.50 s</span>
+            </div>
+            <div class="metric-box metric-highlight">
+              <span class="metric-label" data-i18n="finish.finalTime">Gesamtzeit</span>
+              <span id="finish-final-time" class="metric-val">00:29.70</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label" data-i18n="finish.maxSpeed">Top-Speed</span>
+              <span id="finish-max-speed" class="metric-val">74 km/h</span>
+            </div>
+          </div>
+
+          <p id="finish-gates-summary" class="finish-sub"></p>
+
+          <div class="finish-actions">
+            <button id="btn-finish-next" class="btn btn-primary btn-lg" type="button">
+              Nächster Fahrer am Schlepplift →
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8) Siegerehrung / Podium -->
+      <section id="screen-podium" class="screen screen-podium">
+        <div class="glass-panel podium-panel">
+          <h2 id="podium-title">Siegerehrung</h2>
+          <p id="podium-subtitle" class="podium-subtitle"></p>
+
+          <div id="podium-stages" class="podium-stages"></div>
+
+          <div class="podium-tables">
+            <div class="table-block">
+              <h3 id="podium-left-heading">Etappen-Ergebnis</h3>
+              <div id="podium-run-table" class="rank-list"></div>
+            </div>
+            <div class="table-block">
+              <h3 id="podium-right-heading">Gesamtwertung &amp; Gespeicherte Scores</h3>
+              <div id="podium-cup-table" class="rank-list"></div>
+            </div>
+          </div>
+
+          <div class="podium-actions">
+            <button id="btn-podium-apres" class="btn btn-warm btn-lg" type="button" data-i18n="podium.btnApres" hidden>
+              🍻 Ab zum Après-Ski (Jagertee-Spiel)!
+            </button>
+            <button id="btn-podium-primary" class="btn btn-primary btn-lg" type="button">
+              Nächste Abfahrt →
+            </button>
+            <button id="btn-podium-rematch" class="btn btn-secondary" type="button" data-i18n="podium.btnRematch">
+              Nochmal fahren
+            </button>
+            <button id="btn-podium-setup" class="btn btn-ghost" type="button" data-i18n="podium.btnSetup">
+              Neues Spiel / Modus
+            </button>
+            <button id="btn-podium-profiles" class="btn btn-ghost" type="button" data-i18n="podium.btnProfiles">
+              Spieler &amp; Scores
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 9) Après-Ski & Jagertee-Trinkspiel -->
+      <section id="screen-apres-ski" class="screen screen-apres-ski">
+        <div class="apres-top-banner glass-panel">
+          <div class="apres-top-left">
+            <span id="apres-kicker" class="apres-kicker" data-i18n="apres.kickerDefault">
+              Après-Ski · Zur lustigen Schirmbar
+            </span>
+            <h2 id="apres-title" data-i18n="apres.titleDefault">Hütten-Gaudi &amp; Jagertee-Spiel</h2>
+          </div>
+          <div id="apres-mug-counter" class="apres-mug-pill">🍻 0 Runden angestoßen</div>
+        </div>
+
+        <!-- Zwischenstopp nach Schlepplift-Abflug -->
+        <div id="apres-pitstop-panel" class="apres-bottom-card glass-panel" hidden>
+          <h3 id="apres-pitstop-heading">Ab in die Schneewehe – erstmal aufwärmen!</h3>
+          <p id="apres-pitstop-text" class="apres-pitstop-text"></p>
+          <div class="apres-pitstop-actions">
+            <button id="btn-pitstop-cheers" class="btn btn-warm btn-lg" type="button" data-i18n="apres.pitstopCheersBtn">
+              🥃 Prost! (Anstoßen)
+            </button>
+            <button id="btn-pitstop-return" class="btn btn-primary btn-lg" type="button" data-i18n="apres.pitstopReturnBtn">
+              ⛷️ Aufgewärmt! Ab an den Start →
+            </button>
+          </div>
+        </div>
+
+        <!-- Großes Turnier-Après-Ski-Party-Panel -->
+        <div id="apres-party-panel" class="apres-bottom-card glass-panel">
+          <div class="apres-tabs-row">
+            <div class="apres-tabs">
+              <button id="tab-apres-tally" class="cat-tab active" type="button" data-i18n="apres.tabTally">
+                📋 Jagertee-Abrechnung
+              </button>
+              <button id="tab-apres-wheel" class="cat-tab" type="button" data-i18n="apres.tabWheel">
+                🎰 Jagertee-Glücksrad
+              </button>
+            </div>
+            <div class="apres-footer-btns">
+              <button
+                id="btn-donate-apres"
+                class="btn btn-warm btn-sm"
+                type="button"
+                title="Entwicklern einen Jagertee ausgeben"
+                data-i18n="apres.donateBtn"
+                data-i18n-title="apres.donateTitle"
+              >
+                🥃 Jagertee spendieren
+              </button>
+              <button id="btn-apres-back-podium" class="btn btn-ghost btn-sm" type="button" data-i18n="apres.backPodium">
+                🏆 Zur Siegerehrung
+              </button>
+              <button id="btn-apres-new-game" class="btn btn-secondary btn-sm" type="button" data-i18n="apres.newGame">
+                ⛷️ Neues Spiel
+              </button>
+            </div>
+          </div>
+
+          <div id="apres-tally-view" class="apres-tab-body">
+            <div id="apres-verdicts-grid" class="apres-verdicts-grid"></div>
+            <div class="apres-cta-row">
+              <button id="btn-apres-group-cheers" class="btn btn-warm btn-lg" type="button" data-i18n="apres.groupCheersBtn">
+                🍻 Alle gemeinsam anstoßen! (Prost!)
+              </button>
+            </div>
+          </div>
+
+          <div id="apres-wheel-view" class="apres-tab-body" hidden>
+            <div id="apres-wheel-card" class="apres-wheel-card">
+              <span id="apres-wheel-badge" class="apres-wheel-badge" data-i18n="apres.wheelReadyBadge">Bereit</span>
+              <h3 id="apres-wheel-title" data-i18n="apres.wheelStartTitle">Dreh am Jagertee-Glücksrad!</h3>
+              <p id="apres-wheel-body" data-i18n="apres.wheelStartBody">
+                Zufällige Hütten-Aufgaben für Groß (Jagertee) &amp; Klein (Kinderpunsch).
+              </p>
+            </div>
+            <div class="apres-cta-row">
+              <button id="btn-apres-spin" class="btn btn-primary btn-lg" type="button" data-i18n="apres.wheelSpinBtn">
+                🎲 Jagertee-Runde drehen! (Leertaste)
+              </button>
+              <button id="btn-apres-wheel-cheers" class="btn btn-warm btn-lg" type="button" data-i18n="apres.wheelCheersBtn">
+                🥃 Prost! Verbuchen
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Pause-Overlay -->
+    <div id="modal-pause" class="modal-backdrop" hidden>
+      <div class="glass-panel modal-card pause-card">
+        <h2 data-i18n="pause.title">Abfahrt pausiert</h2>
+        <div class="pause-actions">
+          <button id="btn-pause-resume" class="btn btn-primary btn-lg" type="button" data-i18n="pause.resume">
+            Weiterfahren
+          </button>
+          <button id="btn-pause-restart" class="btn btn-secondary" type="button" data-i18n="pause.restart">
+            Lauf neu starten
+          </button>
+          <button id="btn-pause-next-driver" class="btn btn-secondary" type="button" data-i18n="pause.nextDriver">
+            Nächster Fahrer (Schlepplift)
+          </button>
+          <button id="btn-pause-apres" class="btn btn-warm" type="button" data-i18n="pause.apres" hidden>
+            🍻 Direkt zum Après-Ski
+          </button>
+          <button id="btn-pause-calibrate" class="btn btn-ghost" type="button" data-i18n="pause.cal">
+            Board kalibrieren
+          </button>
+          <button id="btn-pause-setup" class="btn btn-ghost" type="button" data-i18n="pause.setup">
+            Zur Spiel-Auswahl
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ESP32 Balance-Board Kalibrierungs-Modal -->
+    <div id="modal-calibration" class="modal-backdrop" hidden>
+      <div class="glass-panel modal-card cal-card">
+        <div class="panel-header">
+          <h2 data-i18n="cal.title">ESP32 Balance-Board &amp; Kalibrierung</h2>
+          <button id="btn-cal-close" class="btn btn-ghost btn-sm" type="button">✕</button>
+        </div>
+
+        <div class="cal-connection-row">
+          <div>
+            <div id="cal-serial-status" class="cal-status-title" data-i18n="cal.statusDefault">
+              Nicht verbunden (Tastatur aktiv)
+            </div>
+            <div id="cal-serial-note" class="cal-status-note" data-i18n="cal.noteDefault">
+              ESP32 per USB anschließen und „ESP32 verbinden“ klicken (Chrome/Edge).
+            </div>
+          </div>
+          <div class="cal-conn-btns">
+            <button id="btn-esp-connect" class="btn btn-primary" type="button" data-i18n="cal.connectBtn">
+              ESP32 verbinden
+            </button>
+            <button id="btn-esp-disconnect" class="btn btn-ghost" type="button" data-i18n="cal.disconnectBtn" hidden>
+              Trennen
+            </button>
+          </div>
+        </div>
+
+        <div class="cal-visualizer-row">
+          <div class="board-graphic-box">
+            <div id="cal-board-plank" class="board-plank">
+              <span>BOARD</span>
+            </div>
+            <div class="board-pivot"></div>
+          </div>
+          <div class="cal-readouts">
+            <div class="readout-line">
+              <span data-i18n="cal.rollLabel">Roll (L/R):</span>
+              <strong id="cal-roll-readout">0.0°</strong>
+            </div>
+            <div class="readout-line">
+              <span data-i18n="cal.pitchLabel">Pitch (Vor/Zurück):</span>
+              <strong id="cal-pitch-readout">0.0°</strong>
+            </div>
+            <div class="readout-line">
+              <span data-i18n="cal.steerLabel">Lenk-Ausgabe:</span>
+              <strong id="cal-steer-readout">0%</strong>
+            </div>
+            <button id="btn-cal-zero" class="btn btn-secondary btn-sm" type="button" data-i18n="cal.zeroBtn">
+              Nullpunkt jetzt setzen
+            </button>
+          </div>
+        </div>
+
+        <div class="cal-sliders">
+          <label class="slider-row">
+            <span><span data-i18n="cal.maxTilt">Max-Neigung (Vollausschlag):</span> <strong id="val-max-deg">14°</strong></span>
+            <input id="range-max-deg" type="range" min="8" max="25" step="1" value="14" />
+          </label>
+          <label class="slider-row">
+            <span><span data-i18n="cal.deadzone">Ruhe-Totzone:</span> <strong id="val-deadzone">1.5°</strong></span>
+            <input id="range-deadzone" type="range" min="0" max="5" step="0.5" value="1.5" />
+          </label>
+          <label class="slider-row">
+            <span><span data-i18n="cal.smoothing">Glättung (Zittern filtern):</span> <strong id="val-smoothing">28%</strong></span>
+            <input id="range-smoothing" type="range" min="0" max="85" step="5" value="28" />
+          </label>
+        </div>
+
+        <div class="cal-toggles">
+          <label class="check-row">
+            <input id="chk-invert-roll" type="checkbox" />
+            <span data-i18n="cal.invertRoll">Links / Rechts umkehren</span>
+          </label>
+          <label class="check-row">
+            <input id="chk-swap-axes" type="checkbox" />
+            <span data-i18n="cal.swapAxes">Sensor-Achsen tauschen (Roll ↔ Pitch)</span>
+          </label>
+          <label class="check-row">
+            <input id="chk-use-pitch" type="checkbox" checked />
+            <span data-i18n="cal.usePitch">Vor/Zurück (Hocke &amp; Bremsen) aktiv</span>
+          </label>
+          <label class="check-row">
+            <input id="chk-invert-pitch" type="checkbox" />
+            <span data-i18n="cal.invertPitch">Vor / Zurück umkehren</span>
+          </label>
+        </div>
+
+        <div class="cal-sim-box">
+          <div class="panel-header">
+            <label class="check-row">
+              <input id="chk-sim-active" type="checkbox" />
+              <span data-i18n="cal.simCheck">Test-Simulation ohne Hardware aktivieren</span>
+            </label>
+            <button id="btn-cal-reset" class="btn btn-ghost btn-xs" type="button" data-i18n="cal.resetBtn">
+              Standardwerte
+            </button>
+          </div>
+          <label class="slider-row">
+            <span><span data-i18n="cal.simTilt">Simulierte Board-Neigung:</span> <strong id="val-sim-roll">0°</strong></span>
+            <input id="range-sim-roll" type="range" min="-20" max="20" step="0.5" value="0" />
+          </label>
+        </div>
+      </div>
+    </div>
+
+    <!-- Jagertee-Spenden-Modal -->
+    <div id="modal-donate" class="modal-backdrop" hidden>
+      <div class="glass-panel modal-card donate-card">
+        <div class="panel-header">
+          <h2 data-i18n="donate.title">🥃 Spendier uns einen Jagertee!</h2>
+          <button id="btn-donate-close" class="btn btn-ghost btn-sm" type="button">✕</button>
+        </div>
+        <p class="donate-intro" data-i18n-html="donate.introHtml">
+          Haben dir unsere Schlepplift-Abflüge ein Grinsen beschert oder dein Wohnzimmer in eine Skihütte verwandelt?
+          <strong>Ski or Rye</strong> ist kostenlos &amp; Open Source — wenn du magst, gib uns an der Schirmbar eine Runde aus!
+        </p>
+        <div id="donate-tiers-grid" class="donate-tiers-grid"></div>
+        <div id="donate-feedback" class="donate-feedback" hidden></div>
+        <div class="donate-actions">
+          <button id="btn-donate-submit" class="btn btn-warm btn-lg" type="button">
+            🥃 1× Heißer Jagertee spendieren (5 €)
+          </button>
+          <button id="btn-donate-cancel" class="btn btn-ghost" type="button" data-i18n="donate.cancelBtn">
+            Vielleicht nach der nächsten Abfahrt
+          </button>
+        </div>
+        <p id="donate-config-hint" class="donate-config-hint"></p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

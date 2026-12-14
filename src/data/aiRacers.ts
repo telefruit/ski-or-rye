@@ -1,0 +1,70 @@
+import type { AiDifficulty, AiRacerDef } from '../types/game';
+
+export const AI_RACERS: AiRacerDef[] = [
+  {
+    id: 'ai-willi',
+    name: 'Wackel-Willi',
+    tagline: 'Gemütlicher Yeti mit Lockenpracht',
+    avatarId: 'yeti',
+    hairStyle: 'afro',
+    hairColor: 'cyan',
+    difficulty: 'easy',
+    color: '#06b6d4',
+  },
+  {
+    id: 'ai-kruemel',
+    name: 'Keks-Krümel',
+    tagline: 'Frecher Weihnachtswichtel im Schneepflug',
+    avatarId: 'elf-wuschel',
+    hairStyle: 'default',
+    hairColor: 'ginger',
+    difficulty: 'easy',
+    color: '#22c55e',
+  },
+  {
+    id: 'ai-berta',
+    name: 'Blitz-Berta',
+    tagline: 'Oma im Turbo-Modus mit pinken Space-Buns',
+    avatarId: 'grandma-helga',
+    hairStyle: 'spacebuns',
+    hairColor: 'pink',
+    difficulty: 'medium',
+    color: '#ec4899',
+  },
+  {
+    id: 'ai-dino',
+    name: 'Dino-Düse',
+    tagline: 'Urzeit-Carver mit Irokese',
+    avatarId: 'dino-rexi',
+    hairStyle: 'mohawk',
+    hairColor: 'green',
+    difficulty: 'medium',
+    color: '#84cc16',
+  },
+  {
+    id: 'ai-toni',
+    name: 'Turbo-Toni',
+    tagline: '80er-Rennfahrer mit Regenbogen-Stacheln',
+    avatarId: 'dad-retro',
+    hairStyle: 'spiky',
+    hairColor: 'rainbow',
+    difficulty: 'pro',
+    color: '#f97316',
+  },
+  {
+    id: 'ai-astrid',
+    name: 'Eiskönigin Astrid',
+    tagline: 'Präzise Slalom-Meisterin mit Silberzöpfen',
+    avatarId: 'kid-frida',
+    hairStyle: 'pigtails',
+    hairColor: 'silver',
+    difficulty: 'pro',
+    color: '#38bdf8',
+  },
+];
+
+export const AI_DIFFICULTY_LABEL: Record<AiDifficulty, string> = {
+  easy: 'Leicht',
+  medium: 'Mittel',
+  pro: 'Profi',
+};

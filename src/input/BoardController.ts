@@ -43,8 +43,13 @@ export class BoardController {
   // Gefilterte Zustände
   private filteredRoll = 0;
   private filteredPitch = 0;
+  private activeKeySteer = 0;
   private smoothedKeySteer = 0;
   private smoothedKeyPitch = 0;
+  private keyHoldTimer = 0;
+  private lastKeyDir = 0;
+  private lastSampleMs = 0;
+  private cachedSnapshot: InputSnapshot | null = null;
 
   // Simulationswerte (für Test ohne Board im Kalibrierungsfenster)
   private simActive = false;
@@ -293,7 +298,14 @@ export class BoardController {
   }
 
   public sample(dt: number): InputSnapshot {
-    const safeDt = Math.min(Math.max(dt, 0.001), 0.05);
+    const nowMs = performance.now();
+    // Verhindert doppelte Filter-Integration, wenn Engine und UI im selben Frame sample() aufrufen
+    if (this.cachedSnapshot && nowMs - this.lastSampleMs < 2.0) {
+      return this.cachedSnapshot;
+    }
+    const measuredDt = this.lastSampleMs > 0 ? (nowMs - this.lastSampleMs) / 1000 : dt;
+    this.lastSampleMs = nowMs;
+    const safeDt = Math.min(Math.max(measuredDt, 0.001), 0.05);
 
     if (this.espButton && !this.prevEspButton) {
       this.buttonEdgePressed = true;
@@ -310,13 +322,42 @@ export class BoardController {
     const keyPitchTarget = (up ? 1 : 0) - (down ? 1 : 0);
     const hasKeyInput = keySteerTarget !== 0 || keyPitchTarget !== 0;
 
-    // Sanftes Tastatur-Smoothing für flüssiges Carving
-    const keyAlpha = 1 - Math.exp(-10 * safeDt);
-    this.smoothedKeySteer += (keySteerTarget - this.smoothedKeySteer) * keyAlpha;
-    this.smoothedKeyPitch += (keyPitchTarget - this.smoothedKeyPitch) * keyAlpha;
+    // Sanftes, langgezogenes progressives Tastatur-Carving (Klothoiden-Kurve):
+    // - Sofort nach Tastendruck nur ein ganz feiner Kantenansatz (10 %) für weite Bögen & Mini-Korrekturen.
+    // - Erst über ~1,75 Sekunden Haltedauer wird die Kurve mit weicher Ease-In-Kurve (u^1.45) allmählich enger!
+    // - Sobald man loslässt, endet der Drehimpuls (activeKeySteer = 0) und die Richtung bleibt stabil.
+    if (keySteerTarget !== 0) {
+      if (keySteerTarget !== this.lastKeyDir) {
+        this.keyHoldTimer = 0;
+        this.lastKeyDir = keySteerTarget;
+      } else {
+        this.keyHoldTimer = Math.min(2.2, this.keyHoldTimer + safeDt);
+      }
+
+      const fullTightnessSec = 1.75;
+      const u = Math.min(1, this.keyHoldTimer / fullTightnessSec);
+      const progressiveMag = 0.1 + 0.9 * Math.pow(u, 1.45);
+      this.activeKeySteer = keySteerTarget * progressiveMag;
+
+      const leanAlpha = 1 - Math.exp(-8.5 * safeDt);
+      this.smoothedKeySteer += (this.activeKeySteer - this.smoothedKeySteer) * leanAlpha;
+    } else {
+      this.keyHoldTimer = 0;
+      this.lastKeyDir = 0;
+      this.activeKeySteer = 0;
+      // Weiches Aufrichten des Körpers aus der Schräglage (ohne Zurückdrehen der Fahrtrichtung!)
+      const releaseAlpha = 1 - Math.exp(-6.5 * safeDt);
+      this.smoothedKeySteer += (0 - this.smoothedKeySteer) * releaseAlpha;
+      if (Math.abs(this.smoothedKeySteer) < 0.006) {
+        this.smoothedKeySteer = 0;
+      }
+    }
+
+    const pitchAlpha = 1 - Math.exp(-8.5 * safeDt);
+    this.smoothedKeyPitch += (keyPitchTarget - this.smoothedKeyPitch) * pitchAlpha;
 
     const espFresh =
-      this.status === 'connected' && performance.now() - this.lastEspPacketTime < 1500;
+      this.status === 'connected' && nowMs - this.lastEspPacketTime < 1500;
 
     const rawR = this.simActive ? this.simRollDeg : this.espRawRoll;
     const rawP = this.simActive ? this.simPitchDeg : this.espRawPitch;
@@ -328,7 +369,7 @@ export class BoardController {
     if (this.calibration.invertRoll) rollDeg = -rollDeg;
     if (this.calibration.invertPitch) pitchDeg = -pitchDeg;
 
-    // Exponentielles Glättungsfilter (EMA)
+    // Exponentielles Glättungsfilter (EMA) für 3-Achsen-Gyroskop / MPU6050
     const smoothFactor = Math.max(0.05, 1 - this.calibration.smoothing * 0.88);
     const filterAlpha = 1 - Math.exp(-smoothFactor * 24 * safeDt);
     this.filteredRoll += (rollDeg - this.filteredRoll) * filterAlpha;
@@ -338,8 +379,10 @@ export class BoardController {
       const abs = Math.abs(deg);
       if (abs <= deadDeg) return 0;
       const effectiveSpan = Math.max(2, maxDeg - deadDeg);
-      const mag = Math.min(1, (abs - deadDeg) / effectiveSpan);
-      return Math.sign(deg) * mag;
+      const linearMag = Math.min(1, (abs - deadDeg) / effectiveSpan);
+      // Sanft progressive Kennlinie fürs Balance-Board: weite Bögen bei leichter Schräglage, enge Radien erst bei starkem Aufkanten
+      const curvedMag = Math.pow(linearMag, 1.32);
+      return Math.sign(deg) * curvedMag;
     };
 
     const boardSteer = applyDeadzoneAndNorm(
@@ -355,9 +398,11 @@ export class BoardController {
         )
       : 0;
 
-    if (this.simActive && !hasKeyInput) {
-      return {
+    let snapshot: InputSnapshot;
+    if (this.simActive && !hasKeyInput && Math.abs(this.smoothedKeySteer) <= 0.01) {
+      snapshot = {
         steer: boardSteer,
+        carveDrive: boardSteer,
         pitch: boardPitch,
         rawRollDeg: rawR,
         rawPitchDeg: rawP,
@@ -366,12 +411,11 @@ export class BoardController {
         buttonPressed: this.espButton,
         source: 'sim',
       };
-    }
-
-    if (hasKeyInput || !espFresh) {
-      return {
-        steer: hasKeyInput ? this.smoothedKeySteer : Math.abs(this.smoothedKeySteer) > 0.01 ? this.smoothedKeySteer : 0,
-        pitch: hasKeyInput ? this.smoothedKeyPitch : Math.abs(this.smoothedKeyPitch) > 0.01 ? this.smoothedKeyPitch : 0,
+    } else if (hasKeyInput || !espFresh) {
+      snapshot = {
+        steer: Math.abs(this.smoothedKeySteer) > 0.006 ? this.smoothedKeySteer : 0,
+        carveDrive: this.activeKeySteer,
+        pitch: Math.abs(this.smoothedKeyPitch) > 0.01 ? this.smoothedKeyPitch : 0,
         rawRollDeg: rawR,
         rawPitchDeg: rawP,
         filteredRollDeg: this.filteredRoll,
@@ -379,22 +423,35 @@ export class BoardController {
         buttonPressed: this.espButton,
         source: 'keyboard',
       };
+    } else {
+      snapshot = {
+        steer: boardSteer,
+        carveDrive: boardSteer,
+        pitch: boardPitch,
+        rawRollDeg: rawR,
+        rawPitchDeg: rawP,
+        filteredRollDeg: this.filteredRoll,
+        filteredPitchDeg: this.filteredPitch,
+        buttonPressed: this.espButton,
+        source: 'esp32',
+      };
     }
 
-    return {
-      steer: boardSteer,
-      pitch: boardPitch,
-      rawRollDeg: rawR,
-      rawPitchDeg: rawP,
-      filteredRollDeg: this.filteredRoll,
-      filteredPitchDeg: this.filteredPitch,
-      buttonPressed: this.espButton,
-      source: 'esp32',
-    };
+    this.cachedSnapshot = snapshot;
+    return snapshot;
   }
 
   public resetCenterHold(): void {
     this.centerHoldSec = 0;
+  }
+
+  public resetSteerState(): void {
+    this.activeKeySteer = 0;
+    this.smoothedKeySteer = 0;
+    this.smoothedKeyPitch = 0;
+    this.keyHoldTimer = 0;
+    this.lastKeyDir = 0;
+    this.cachedSnapshot = null;
   }
 
   public updateCenterHold(dt: number, steer: number): number {

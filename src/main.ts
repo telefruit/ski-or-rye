@@ -20,3 +20,5 @@ const engine = new SkiEngine(canvas, board, sound, {
 });
 
 ui = new UIManager(engine, board, sound);
+
+Object.assign(window, { __skiEngine: engine, __skiBoard: board });

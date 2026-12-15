@@ -5,6 +5,7 @@ import {
   createSignTexture,
   getCandyCaneTexture,
   getGateBannerTexture,
+  getIdealLineTexture,
   getSafetyNetTexture,
   getSnowTextures,
   getSoftGlowTexture,
@@ -18,8 +19,8 @@ export interface GateVisual {
   leftPole: THREE.Mesh;
   rightPole: THREE.Mesh;
   banner: THREE.Mesh;
+  flags?: THREE.Mesh[];
   baseColor: THREE.Color;
-  basePositions?: Float32Array;
   phase?: number;
 }
 
@@ -540,12 +541,84 @@ function buildTerrainMesh(world: WorldDef, terrain: TerrainMath): THREE.Mesh {
   const mat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     map: snowTex.map,
-    bumpMap: snowTex.bumpMap,
-    bumpScale: 0.085,
-    roughness: 0.72,
+    normalMap: snowTex.normalMap,
+    normalScale: new THREE.Vector2(0.42, 0.42),
+    roughness: 0.64,
     metalness: 0.02,
     flatShading: false,
   });
+
+  // Physikalischer Alpinschnee-Shader:
+  // 1) Mehrskalige Windwellen-Mikronormalen gegen Kachel-Wiederholung auf 50 m breiten Hängen
+  // 2) Kühles Gletscherblau-Subsurface-Scattering in Schattensenken + samtiger Fresnel-Schneeschimmer
+  // 3) Blickwinkelabhängiges Sonnen-Eiskristall-Glitzern (Diamond Dust Sparkles)
+  const sunDirVec = new THREE.Vector3(...atmo.sunDirection).normalize();
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDirSnow = { value: sunDirVec };
+    shader.uniforms.uSparkleStrength = { value: atmo.isNight ? 0.22 : 0.48 };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vSnowWorldPos;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vSnowWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform vec3 uSunDirSnow;
+        uniform float uSparkleStrength;
+        varying vec3 vSnowWorldPos;
+
+        float snowSparkleHash(vec2 p) {
+          vec3 p3 = fract(vec3(p.xyx) * 0.1631);
+          p3 += dot(p3, p3.yzx + 33.33);
+          return fract((p3.x + p3.y) * p3.z);
+        }`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        // Organische, großflächige Windverwehungen (Sastrugi) in Weltkoordinaten gegen Kachelmuster
+        float w1 = sin(vSnowWorldPos.x * 0.21 + cos(vSnowWorldPos.z * 0.13) * 1.8);
+        float w2 = cos(vSnowWorldPos.z * 0.27 - sin(vSnowWorldPos.x * 0.16) * 1.5);
+        vec3 macroPerturb = normalize(vec3(w1 * 0.045, 1.0, w2 * 0.045));
+        normal = normalize(normal + (macroPerturb - vec3(0.0, 1.0, 0.0)) * 0.85);`
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        `// Samtiger Streiflicht-Schimmer (Subsurface Rim) & kühles Eisblau in Schattensenken
+        vec3 viewDirW = normalize(cameraPosition - vSnowWorldPos);
+        float fresnel = pow(1.0 - clamp(dot(normalize(vViewPosition), normal), 0.0, 1.0), 3.0);
+        float lum = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+        vec3 coolShadowTint = vec3(0.76, 0.88, 1.02);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb * coolShadowTint, gl_FragColor.rgb, smoothstep(0.35, 0.82, lum));
+        gl_FragColor.rgb += vec3(0.88, 0.95, 1.0) * fresnel * 0.065;
+
+        // Feines Eiskristall-Funkeln im Nah- & Mittelbereich auf sonnenbeschienenen Schneefacetten
+        float camDist = length(cameraPosition - vSnowWorldPos);
+        if (camDist < 52.0) {
+          vec2 cell = floor(vSnowWorldPos.xz * 26.0);
+          float h1 = snowSparkleHash(cell);
+          float h2 = snowSparkleHash(cell + 17.3);
+          vec3 grainDir = normalize(vec3(h1 - 0.5, 1.45, h2 - 0.5));
+          vec3 halfVec = normalize(normalize(uSunDirSnow) + viewDirW);
+          float spec = max(0.0, dot(grainDir, halfVec));
+          float glint = smoothstep(0.9965, 0.9997, spec) * step(0.72, h1);
+          float distFade = (1.0 - smoothstep(10.0, 52.0, camDist)) * smoothstep(0.45, 0.85, lum);
+          gl_FragColor.rgb += vec3(1.0, 0.99, 0.96) * glint * distFade * uSparkleStrength;
+        }
+        #include <dithering_fragment>`
+      );
+  };
+  mat.customProgramCacheKey = () => (atmo.isNight ? 'alpine-snow-night-v2' : 'alpine-snow-day-v2');
 
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -585,7 +658,7 @@ function buildDistantMountains(world: WorldDef, terrain: TerrainMath): THREE.Gro
       });
       // Lokale X-Achse entlang -Z (Talrichtung), lokale +Z nach außen zum Hauptkamm
       massif.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
-      massif.position.set(cx + side * 175, baseY - 16, -centerDist);
+      massif.position.set(cx + side * 188, baseY - 16, -centerDist);
       group.add(massif);
     }
   }
@@ -689,7 +762,9 @@ function buildInstancedForestAndRocks(
   );
   const pineMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(atmo.pineColor),
-    roughness: 0.86,
+    emissive: new THREE.Color(atmo.pineColor),
+    emissiveIntensity: atmo.isNight ? 0.14 : 0.24,
+    roughness: 0.84,
     flatShading: false,
   });
 
@@ -1297,13 +1372,14 @@ function buildFencesAndSigns(world: WorldDef, terrain: TerrainMath): THREE.Group
   });
 
   // Durchgehende rot-orange Sicherheits-Fangnetze entlang beider Pistenränder –
-  // gezielt unterbrochen an allen offenen Klippen-Abflugzonen!
+  // gezielt unterbrochen an allen offenen Klippen-Abflugzonen und 30 m vor dem Zielbogen geöffnet,
+  // damit man im Schlusssprint auch witzig neben der Ziel-Arena vorbeischießen kann!
   const stepD = 9;
   const poleGeo = new THREE.CylinderGeometry(0.038, 0.044, 1.45, 10);
 
   for (const side of [-1, 1] as const) {
     let prevPt: THREE.Vector3 | null = null;
-    for (let d = 16; d <= len - 14; d += stepD) {
+    for (let d = 16; d <= len - 30; d += stepD) {
       const cliff = terrain.getCliffStrength(d, side);
       if (cliff > 0.16) {
         prevPt = null;
@@ -1501,7 +1577,433 @@ function buildStartAndFinish(world: WorldDef, terrain: TerrainMath): {
 
   return {
     group,
-    finishAnchor: new THREE.Vector3(finCx, finY + 7.5, -len),
+    finishAnchor: new THREE.Vector3(finCx, finY + 7.5, -(len + 10)),
+  };
+}
+
+function buildFinishSpectatorArena(
+  world: WorldDef,
+  terrain: TerrainMath
+): {
+  group: THREE.Group;
+  update: (dt: number, elapsed: number) => void;
+} {
+  const group = new THREE.Group();
+  const len = terrain.slope.length;
+  const isNight = world.atmosphere.isNight;
+  const woodTex = getWoodTexture();
+  const glowTex = getSoftGlowTexture();
+
+  const woodMat = new THREE.MeshStandardMaterial({ map: woodTex, color: '#8c5837', roughness: 0.86 });
+  const darkWoodMat = new THREE.MeshStandardMaterial({ color: '#4a2c18', roughness: 0.9 });
+  const snowRoofMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.74 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.6, roughness: 0.38 });
+  const orangeWheelMat = new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.42, metalness: 0.2 });
+  const padRedMat = new THREE.MeshStandardMaterial({
+    color: '#dc2626',
+    emissive: isNight ? new THREE.Color('#dc2626') : new THREE.Color('#000000'),
+    emissiveIntensity: isNight ? 0.22 : 0,
+    roughness: 0.52,
+  });
+  const padBlueMat = new THREE.MeshStandardMaterial({
+    color: '#1d4ed8',
+    emissive: isNight ? new THREE.Color('#1d4ed8') : new THREE.Color('#000000'),
+    emissiveIntensity: isNight ? 0.22 : 0,
+    roughness: 0.52,
+  });
+
+  const placeAt = (lat: number, dist: number): THREE.Vector3 => {
+    const x = terrain.getCenterX(dist) + lat;
+    const y = terrain.getHeightAt(lat, dist);
+    return new THREE.Vector3(x, y, -dist);
+  };
+
+  // ── 1) Hufeisenförmige gepolsterte Zielraum-Bande rund um die Bremszone ──
+  const corralPtsLeft: [number, number][] = [
+    [-7.8, len + 0.6],
+    [-9.2, len + 5.5],
+    [-9.6, len + 11.0],
+    [-8.8, len + 16.5],
+    [-6.8, len + 20.5],
+  ];
+  const corralPtsRight: [number, number][] = corralPtsLeft.map(([lat, d]) => [-lat, d]);
+  const corralBackPts: [number, number][] = [
+    [-6.8, len + 20.5],
+    [-3.4, len + 21.2],
+    [0, len + 21.4],
+    [3.4, len + 21.2],
+    [6.8, len + 20.5],
+  ];
+
+  const addBarrierChain = (pts: [number, number][], startIdx = 0) => {
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p1 = placeAt(pts[i][0], pts[i][1]);
+      const p2 = placeAt(pts[i + 1][0], pts[i + 1][1]);
+      const mid = p1.clone().add(p2).multiplyScalar(0.5);
+      const segLen = p1.distanceTo(p2);
+      const yaw = Math.atan2(p2.x - p1.x, p2.z - p1.z);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 1.12, 10), darkWoodMat);
+      post.position.set(p1.x, p1.y + 0.56, p1.z);
+      group.add(post);
+
+      const pad = new THREE.Mesh(
+        new THREE.BoxGeometry(0.26, 0.78, segLen + 0.08),
+        (i + startIdx) % 2 === 0 ? padRedMat : padBlueMat
+      );
+      pad.position.set(mid.x, mid.y + 0.56, mid.z);
+      pad.rotation.y = yaw;
+      pad.castShadow = true;
+      group.add(pad);
+    }
+  };
+  addBarrierChain(corralPtsLeft, 0);
+  addBarrierChain(corralPtsRight, 1);
+  addBarrierChain(corralBackPts, 0);
+
+  // Großes Arena-Willkommensschild an der Ziel-Rückbande
+  const backCenter = placeAt(0, len + 21.45);
+  const arenaBannerTex = createSignTexture(
+    'SKI OR RYE · ZIEL-ARENA',
+    '🍻 APRÈS-SKI HÜTTE   ·   🚡 SCHLEPPLIFT',
+    '#0f172a',
+    '#fde047'
+  );
+  const arenaBoard = new THREE.Mesh(
+    new THREE.BoxGeometry(7.2, 1.15, 0.16),
+    new THREE.MeshStandardMaterial({
+      map: arenaBannerTex,
+      emissive: isNight ? new THREE.Color('#fde047') : new THREE.Color('#000000'),
+      emissiveMap: isNight ? arenaBannerTex : null,
+      emissiveIntensity: isNight ? 0.45 : 0,
+      roughness: 0.4,
+    })
+  );
+  arenaBoard.position.set(backCenter.x, backCenter.y + 1.42, backCenter.z);
+  group.add(arenaBoard);
+
+  // Festliche Lichterketten über die Zuschauer-Arena gespannt
+  const bulbColors = ['#fde047', '#ff595e', '#38bdf8', '#4ade80'];
+  const bulbMats = bulbColors.map(
+    (c) =>
+      new THREE.MeshStandardMaterial({
+        color: c,
+        emissive: new THREE.Color(c),
+        emissiveIntensity: 1.9,
+      })
+  );
+  const garlandSpans: [[number, number, number], [number, number, number]][] = [
+    [[-7.6, len, 5.8], [-12.8, len + 11.5, 4.4]],
+    [[7.6, len, 5.8], [13.2, len + 13.0, 4.5]],
+  ];
+  garlandSpans.forEach(([aSpec, bSpec], sIdx) => {
+    const a = placeAt(aSpec[0], aSpec[1]);
+    a.y += aSpec[2];
+    const b = placeAt(bSpec[0], bSpec[1]);
+    b.y += bSpec[2];
+    for (let k = 1; k <= 7; k++) {
+      const f = k / 8;
+      const px = THREE.MathUtils.lerp(a.x, b.x, f);
+      const pz = THREE.MathUtils.lerp(a.z, b.z, f);
+      const sag = Math.sin(f * Math.PI) * 0.65;
+      const py = THREE.MathUtils.lerp(a.y, b.y, f) - sag;
+      const bm = bulbMats[(k + sIdx) % bulbMats.length];
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 8), bm);
+      bulb.position.set(px, py, pz);
+      group.add(bulb);
+    }
+  });
+
+  // ── 2) LINKS: Après-Ski Almhütte, Rot-Weiße Schirmbar, Feuerschale & Skiständer ──
+  const schirmPos = placeAt(-12.6, len + 11.5);
+  const bar = new THREE.Group();
+  bar.position.copy(schirmPos);
+
+  const counter = new THREE.Mesh(new THREE.CylinderGeometry(2.45, 2.25, 1.12, 8), woodMat);
+  counter.position.y = 0.56;
+  counter.castShadow = true;
+  const counterTop = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.7, 2.7, 0.15, 8),
+    new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.45 })
+  );
+  counterTop.position.y = 1.18;
+  const umbrellaPole = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 4.6, 10), steelMat);
+  umbrellaPole.position.y = 2.3;
+
+  const umbrella = new THREE.Group();
+  umbrella.position.y = 4.4;
+  for (let s = 0; s < 8; s++) {
+    const seg = new THREE.Mesh(
+      new THREE.ConeGeometry(3.65, 1.3, 8, 1, false, (s * Math.PI) / 4, Math.PI / 4),
+      new THREE.MeshStandardMaterial({
+        color: s % 2 === 0 ? '#dc2626' : '#f8fafc',
+        roughness: 0.55,
+        side: THREE.DoubleSide,
+      })
+    );
+    seg.castShadow = true;
+    umbrella.add(seg);
+  }
+
+  for (let b = 0; b < 12; b++) {
+    const ang = (b / 12) * Math.PI * 2;
+    const col = bulbColors[b % bulbColors.length];
+    const bulb = new THREE.Mesh(
+      new THREE.SphereGeometry(0.13, 7, 7),
+      bulbMats[b % bulbMats.length]
+    );
+    bulb.position.set(Math.cos(ang) * 3.5, 3.74, Math.sin(ang) * 3.5);
+    bar.add(bulb);
+
+    const halo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: col,
+        transparent: true,
+        opacity: isNight ? 0.72 : 0.35,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    halo.position.copy(bulb.position);
+    halo.scale.set(1.15, 1.15, 1);
+    bar.add(halo);
+  }
+
+  // Dampfender Kupfer-Jagertee-Kessel auf dem Schirmbar-Tresen
+  const kettle = new THREE.Mesh(
+    new THREE.SphereGeometry(0.38, 12, 10),
+    new THREE.MeshStandardMaterial({ color: '#d97706', metalness: 0.75, roughness: 0.25 })
+  );
+  kettle.position.set(0.95, 1.56, 0.85);
+  bar.add(counter, counterTop, umbrellaPole, umbrella, kettle);
+  group.add(bar);
+
+  // Gemütliche Après-Ski Hütte dahinter
+  const hutPos = placeAt(-16.2, len + 21.5);
+  const hut = buildDetailedChalet(isNight);
+  hut.position.set(hutPos.x, hutPos.y - 0.25, hutPos.z);
+  hut.rotation.y = 0.64;
+  const hutSignTex = createSignTexture('APRÈS-SKI HÜTTE', 'JAGERTEE & KINDERPUNSCH', '#7c2d12', '#fde047');
+  const hutSign = new THREE.Mesh(
+    new THREE.BoxGeometry(3.8, 0.78, 0.12),
+    new THREE.MeshStandardMaterial({ map: hutSignTex, roughness: 0.42 })
+  );
+  hutSign.position.set(0, 3.85, 2.72);
+  hut.add(hutSign);
+  group.add(hut);
+
+  // Holz-Skiständer mit bunt geparkten Skiern der Zuschauer
+  const rackPos = placeAt(-12.2, len + 17.6);
+  const skiRack = new THREE.Group();
+  skiRack.position.copy(rackPos);
+  skiRack.rotation.y = 0.45;
+  for (const sx of [-1.35, 1.35]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.15, 0.14), darkWoodMat);
+    leg.position.set(sx, 0.57, 0);
+    skiRack.add(leg);
+  }
+  const rail = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.12, 0.16), woodMat);
+  rail.position.y = 0.92;
+  skiRack.add(rail);
+  const parkedSkiColors = ['#fde047', '#ef4444', '#38bdf8', '#22c55e', '#f97316', '#ec4899'];
+  parkedSkiColors.forEach((hex, idx) => {
+    const skiMat = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.32, metalness: 0.15 });
+    const bx = -1.08 + idx * 0.43;
+    for (const pairOff of [-0.055, 0.055]) {
+      const skiMesh = new THREE.Mesh(new THREE.BoxGeometry(0.085, 1.68, 0.025), skiMat);
+      skiMesh.position.set(bx + pairOff, 0.84, 0.08);
+      skiMesh.rotation.x = -0.12;
+      skiRack.add(skiMesh);
+    }
+  });
+  group.add(skiRack);
+
+  // Lodernde Feuerschale zwischen Hütte, Schirmbar & Zuschauern
+  const firePos = placeAt(-9.8, len + 18.8);
+  const firePit = new THREE.Group();
+  firePit.position.copy(firePos);
+  const stoneMat = new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.9 });
+  for (let r = 0; r < 9; r++) {
+    const ang = (r / 9) * Math.PI * 2;
+    const stone = new THREE.Mesh(new THREE.DodecahedronGeometry(0.22, 0), stoneMat);
+    stone.position.set(Math.cos(ang) * 0.82, 0.14, Math.sin(ang) * 0.82);
+    firePit.add(stone);
+  }
+  const flameColors = ['#ff5a1f', '#ff9800', '#fde047'];
+  const flames: THREE.Mesh[] = [];
+  for (let f = 0; f < 3; f++) {
+    const flame = new THREE.Mesh(
+      new THREE.ConeGeometry(0.34 - f * 0.07, 1.1 - f * 0.16, 7),
+      new THREE.MeshBasicMaterial({ color: flameColors[f], transparent: true, opacity: 0.9 })
+    );
+    flame.position.set((f - 1) * 0.1, 0.52 + f * 0.08, 0);
+    firePit.add(flame);
+    flames.push(flame);
+  }
+  const fireGlow = new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: glowTex,
+      color: '#ff9436',
+      transparent: true,
+      opacity: isNight ? 0.9 : 0.45,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  fireGlow.position.set(0, 0.85, 0);
+  fireGlow.scale.set(3.4, 3.4, 1);
+  firePit.add(fireGlow);
+  group.add(firePit);
+
+  // ── 3) RECHTS: Schlepplift-Talstation mit drehender Umlenkscheibe & Liftseil bergauf ──
+  const stationDist = len + 13.0;
+  const stationLat = 13.4;
+  const stPos = placeAt(stationLat, stationDist);
+  const liftStation = new THREE.Group();
+  liftStation.position.copy(stPos);
+
+  // Liftwärter-Häuschen direkt neben der Umlenkscheibe
+  const booth = new THREE.Group();
+  booth.position.set(3.4, 0, 1.4);
+  booth.rotation.y = -0.45;
+  const boothBody = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.7, 2.6), woodMat);
+  boothBody.position.y = 1.35;
+  boothBody.castShadow = true;
+  const boothRoof = new THREE.Mesh(new THREE.BoxGeometry(3.25, 0.28, 3.05), darkWoodMat);
+  boothRoof.position.y = 2.82;
+  boothRoof.rotation.z = -0.14;
+  const boothSnow = new THREE.Mesh(new THREE.BoxGeometry(3.32, 0.22, 3.12), snowRoofMat);
+  boothSnow.position.y = 3.0;
+  boothSnow.rotation.z = -0.14;
+  const boothWin = new THREE.Mesh(
+    new THREE.BoxGeometry(1.45, 0.95, 0.16),
+    new THREE.MeshStandardMaterial({
+      color: '#fde68a',
+      emissive: new THREE.Color('#ffaa33'),
+      emissiveIntensity: isNight ? 1.8 : 0.55,
+    })
+  );
+  boothWin.position.set(-0.2, 1.58, -1.26);
+  const liftSignTex = createSignTexture('SCHLEPPLIFT', 'TALSTATION · EINSTIEG ↑', '#1e3a8a', '#facc15');
+  const liftSign = new THREE.Mesh(
+    new THREE.BoxGeometry(2.75, 0.72, 0.12),
+    new THREE.MeshStandardMaterial({ map: liftSignTex, roughness: 0.4 })
+  );
+  liftSign.position.set(0, 3.45, -1.1);
+  booth.add(boothBody, boothRoof, boothSnow, boothWin, liftSign);
+  liftStation.add(booth);
+
+  // Stahl-Portalrahmen & große drehende orangefarbene Umlenkscheibe
+  const wheelHeight = 3.85;
+  for (const pz of [-1.4, 1.4]) {
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, wheelHeight + 0.35, 10), steelMat);
+    leg.position.set(0, (wheelHeight + 0.35) * 0.5, pz);
+    leg.castShadow = true;
+    liftStation.add(leg);
+  }
+  const topBeam = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.32, 3.4), steelMat);
+  topBeam.position.set(0, wheelHeight + 0.32, 0);
+  liftStation.add(topBeam);
+
+  const bullwheel = new THREE.Group();
+  bullwheel.position.set(0, wheelHeight, 0);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.13, 12, 28), orangeWheelMat);
+  rim.rotation.x = Math.PI / 2;
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.32, 14), steelMat);
+  bullwheel.add(rim, hub);
+  for (let sp = 0; sp < 6; sp++) {
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.1, 0.12), orangeWheelMat);
+    spoke.rotation.y = (sp * Math.PI) / 6;
+    bullwheel.add(spoke);
+  }
+  liftStation.add(bullwheel);
+
+  // Kleines Holz-Einstiegsgatter unter der Umlenkscheibe
+  for (const gx of [-1.75, 0.55]) {
+    const fence = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, 3.2), woodMat);
+    fence.position.set(gx, 0.45, -1.8);
+    liftStation.add(fence);
+  }
+  group.add(liftStation);
+
+  // Erste Schlepplift-Stütze am rechten Hang oberhalb des Ziels + gespannte Förderseile
+  const upperDist = len - 34;
+  const upperLat = terrain.getHalfWidth(upperDist) + 7.5;
+  const upPos = placeAt(upperLat, upperDist);
+  const pylonHeight = 4.65;
+  const pylon = new THREE.Group();
+  pylon.position.copy(upPos);
+  const pMast = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.32, pylonHeight + 0.7, 10), steelMat);
+  pMast.position.y = (pylonHeight + 0.7) * 0.5;
+  const pCross = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.22, 0.24), steelMat);
+  pCross.position.y = pylonHeight;
+  pylon.add(pMast, pCross);
+  const pulleyWheels: THREE.Mesh[] = [];
+  for (const sx of [-1.5, 1.5]) {
+    const pw = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.14, 14), orangeWheelMat);
+    pw.rotation.z = Math.PI / 2;
+    pw.position.set(sx, pylonHeight, 0);
+    pylon.add(pw);
+    pulleyWheels.push(pw);
+  }
+  group.add(pylon);
+
+  const cableMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.75, roughness: 0.3 });
+  const movingTBars: { mesh: THREE.Group; a: THREE.Vector3; b: THREE.Vector3; t: number; speed: number }[] = [];
+
+  for (const trackSide of [-1, 1] as const) {
+    const offset = trackSide * 1.52;
+    const cStart = new THREE.Vector3(stPos.x + offset, stPos.y + wheelHeight, stPos.z);
+    const cEnd = new THREE.Vector3(upPos.x + offset, upPos.y + pylonHeight, upPos.z);
+    const cVec = cEnd.clone().sub(cStart);
+    const cLen = cVec.length();
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, cLen, 8), cableMat);
+    cable.position.copy(cStart).addScaledVector(cVec, 0.5);
+    cable.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), cVec.clone().normalize());
+    group.add(cable);
+
+    // Fahrende Schleppbügel am Seil
+    for (let bIdx = 0; bIdx < 2; bIdx++) {
+      const tbar = new THREE.Group();
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 2.35, 8), steelMat);
+      rod.position.y = -1.18;
+      const barCross = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.045, 0.045, 0.92, 8),
+        trackSide < 0 ? padRedMat : orangeWheelMat
+      );
+      barCross.rotation.z = Math.PI / 2;
+      barCross.position.y = -2.35;
+      tbar.add(rod, barCross);
+      group.add(tbar);
+      movingTBars.push({
+        mesh: tbar,
+        a: trackSide < 0 ? cStart : cEnd,
+        b: trackSide < 0 ? cEnd : cStart,
+        t: bIdx * 0.5 + (trackSide < 0 ? 0.12 : 0.34),
+        speed: 0.11,
+      });
+    }
+  }
+
+  return {
+    group,
+    update: (dt: number, elapsed: number) => {
+      bullwheel.rotation.y += dt * 1.35;
+      for (const pw of pulleyWheels) {
+        pw.rotation.x += dt * 3.2;
+      }
+      for (const tb of movingTBars) {
+        tb.t = (tb.t + dt * tb.speed) % 1;
+        tb.mesh.position.lerpVectors(tb.a, tb.b, tb.t);
+        tb.mesh.rotation.z = Math.sin(elapsed * 3.4 + tb.t * 8) * 0.07;
+      }
+      flames.forEach((fl, idx) => {
+        const s = 0.84 + Math.sin(elapsed * 12 + idx * 2.1) * 0.22;
+        fl.scale.set(1, s, 1);
+        fl.rotation.z = Math.sin(elapsed * 9 + idx) * 0.14;
+      });
+    },
   };
 }
 
@@ -1562,7 +2064,101 @@ function buildScenicGondolas(
   return { group, cabins };
 }
 
-// ───────────────────────── Realistische Riesenslalom-Tore mit wehendem Stoffbanner & Props ─────────────────────────
+// ───────────────────────── Eingezeichnete Slalom-Ideallinie & Schmale Slalom-Tore ─────────────────────────
+
+function buildIdealLineRibbon(world: WorldDef, terrain: TerrainMath): THREE.Mesh {
+  const len = terrain.slope.length;
+  const step = 1.0;
+  const startD = 3;
+  const endD = len;
+  const sampleCount = Math.floor((endD - startD) / step) + 1;
+
+  const centerPts: THREE.Vector3[] = [];
+  for (let i = 0; i < sampleCount; i++) {
+    const d = Math.min(endD, startD + i * step);
+    const lat = terrain.getIdealLineLateral(d);
+    const x = terrain.getCenterX(d) + lat;
+    const z = -d;
+    const y = terrain.getHeightAt(lat, d) + 0.042;
+    centerPts.push(new THREE.Vector3(x, y, z));
+  }
+
+  const halfW = 0.34;
+  const positions = new Float32Array(sampleCount * 2 * 3);
+  const uvs = new Float32Array(sampleCount * 2 * 2);
+  const indices: number[] = [];
+
+  let arcLen = 0;
+  for (let i = 0; i < sampleCount; i++) {
+    const p = centerPts[i];
+    if (i > 0) {
+      arcLen += p.distanceTo(centerPts[i - 1]);
+    }
+    const prev = centerPts[Math.max(0, i - 1)];
+    const next = centerPts[Math.min(sampleCount - 1, i + 1)];
+    const dx = next.x - prev.x;
+    const dz = next.z - prev.z;
+    const invLen = 1 / Math.max(0.001, Math.hypot(dx, dz));
+    // Senkrechter Seitenvektor in der XZ-Ebene
+    const nx = -dz * invLen;
+    const nz = dx * invLen;
+
+    const lx = p.x - nx * halfW;
+    const lz = p.z - nz * halfW;
+    const ly = terrain.getHeightAtWorld(lx, lz) + 0.042;
+
+    const rx = p.x + nx * halfW;
+    const rz = p.z + nz * halfW;
+    const ry = terrain.getHeightAtWorld(rx, rz) + 0.042;
+
+    const vIdx = i * 2;
+    positions[vIdx * 3] = lx;
+    positions[vIdx * 3 + 1] = ly;
+    positions[vIdx * 3 + 2] = lz;
+
+    positions[(vIdx + 1) * 3] = rx;
+    positions[(vIdx + 1) * 3 + 1] = ry;
+    positions[(vIdx + 1) * 3 + 2] = rz;
+
+    // Negatives V entlang der Strecke lässt die Chevrons talwärts zeigen
+    const vCoord = -arcLen / 4.2;
+    uvs[vIdx * 2] = 0;
+    uvs[vIdx * 2 + 1] = vCoord;
+    uvs[(vIdx + 1) * 2] = 1;
+    uvs[(vIdx + 1) * 2 + 1] = vCoord;
+
+    if (i < sampleCount - 1) {
+      const a = vIdx;
+      const b = vIdx + 1;
+      const c = vIdx + 2;
+      const dIdx = vIdx + 3;
+      indices.push(a, c, b, b, c, dIdx);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const isNight = world.atmosphere.isNight;
+  const mat = new THREE.MeshBasicMaterial({
+    map: getIdealLineTexture(),
+    color: isNight ? '#5eead4' : '#0d9488',
+    transparent: true,
+    opacity: isNight ? 0.86 : 0.78,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.renderOrder = 2;
+  return mesh;
+}
 
 function buildGameplayProps(
   world: WorldDef,
@@ -1579,22 +2175,29 @@ function buildGameplayProps(
   const isChristmas = world.id === 'weihnachten';
   const candyTex = isChristmas ? getCandyCaneTexture() : null;
 
-  // 1) Riesenslalom-Tore mit schlanken Flex-Stangen & leicht durchhängendem, im Wind flatterndem Stoffbanner (wie Screenshot 1!)
+  // 1) Echte Torfahnen (~Skifahrer-Breite: eine gespannte Fahne zwischen zwei Kippstangen!)
+  // Steht das Tor rechts, carvt man rechts außen herum; steht es links, carvt man links außen vorbei!
   const flexJointMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.5 });
+  const tipWhiteMat = new THREE.MeshStandardMaterial({
+    color: '#f8fafc',
+    emissive: isNight ? new THREE.Color('#e2e8f0') : new THREE.Color('#000000'),
+    emissiveIntensity: isNight ? 0.35 : 0,
+    roughness: 0.3,
+  });
 
   for (const g of terrain.gates) {
     const gateGroup = new THREE.Group();
     const baseHex = g.colorType === 'red' ? '#dc2626' : '#1d56d8';
     const baseColor = new THREE.Color(baseHex);
-    const poleColor = g.colorType === 'red' ? '#b91c1c' : '#1e3a8a';
+    const poleColor = g.colorType === 'red' ? '#dc2626' : '#1d4ed8';
 
     const poleMat = new THREE.MeshStandardMaterial({
       color: isChristmas && g.colorType === 'red' ? '#ffffff' : poleColor,
       map: isChristmas && g.colorType === 'red' ? candyTex : null,
       emissive: isNight ? baseColor : new THREE.Color('#000000'),
-      emissiveIntensity: isNight ? 0.55 : 0,
-      roughness: 0.28,
-      metalness: 0.22,
+      emissiveIntensity: isNight ? 0.62 : 0,
+      roughness: 0.26,
+      metalness: 0.18,
     });
 
     const bannerTex = getGateBannerTexture(g.colorType);
@@ -1602,68 +2205,84 @@ function buildGameplayProps(
       color: new THREE.Color('#ffffff'),
       map: bannerTex,
       emissive: isNight ? baseColor : new THREE.Color('#000000'),
-      emissiveIntensity: isNight ? 0.42 : 0,
+      emissiveIntensity: isNight ? 0.5 : 0,
       transparent: true,
-      opacity: 0.88,
-      roughness: 0.48,
+      opacity: 0.94,
+      roughness: 0.44,
       side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
 
     const hw = g.width * 0.5;
     const yL = terrain.getHeightAt(g.lateralOffset - hw, g.dist);
     const yR = terrain.getHeightAt(g.lateralOffset + hw, g.dist);
-    const poleHeight = 2.85;
+    const poleHeight = 2.28;
 
     const leftPole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.033, 0.038, poleHeight, 16),
+      new THREE.CylinderGeometry(0.036, 0.042, poleHeight, 14),
       poleMat
     );
     leftPole.position.set(g.worldX - hw, yL + poleHeight * 0.5, g.worldZ);
     leftPole.castShadow = true;
 
     const rightPole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.033, 0.038, poleHeight, 16),
+      new THREE.CylinderGeometry(0.036, 0.042, poleHeight, 14),
       poleMat.clone()
     );
     rightPole.position.set(g.worldX + hw, yR + poleHeight * 0.5, g.worldZ);
     rightPole.castShadow = true;
 
-    // Schwarze Kippgelenk-Manschetten im Schnee
+    // Schwarze Kippgelenk-Manschetten im Schnee + weiße Spitzenkappen
     for (const [px, py] of [
       [g.worldX - hw, yL],
       [g.worldX + hw, yR],
     ]) {
-      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.068, 0.16, 14), flexJointMat);
-      collar.position.set(px, py + 0.07, g.worldZ);
-      gateGroup.add(collar);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.07, 0.16, 14), flexJointMat);
+      collar.position.set(px, py + 0.075, g.worldZ);
+      const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.2, 12), tipWhiteMat);
+      tip.position.set(px, py + poleHeight - 0.1, g.worldZ);
+      gateGroup.add(collar, tip);
     }
 
-    // Unterteiltes Stoffbanner mit natürlichem oberen Durchhang (wie auf Screenshot 1!)
-    const bannerH = 0.88;
-    const bannerGeo = new THREE.PlaneGeometry(g.width, bannerH, 14, 4);
-    const posAttr = bannerGeo.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < posAttr.count; i++) {
-      const bx = posAttr.getX(i);
-      const by = posAttr.getY(i);
-      const uNorm = bx / Math.max(0.1, hw); // -1 .. +1
-      // Schräglage des Hangs zwischen linker und rechter Stange ausgleichen
+    // Gespannte rechteckige Torfahne (ca. Skifahrer-Breite) direkt ZWISCHEN den zwei Stangen
+    const bannerH = 0.74;
+    const bannerGeo = new THREE.PlaneGeometry(g.width, bannerH, 8, 3);
+    const bPos = bannerGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < bPos.count; i++) {
+      const bx = bPos.getX(i);
+      const by = bPos.getY(i);
+      const uNorm = bx / Math.max(0.05, hw); // -1 .. +1
       const slopeShift = THREE.MathUtils.lerp(yL - yR, yR - yL, (uNorm + 1) * 0.5) * 0.5;
-      // Charakteristischer V-/Kettenlinien-Durchhang oben stärker als unten (wie im Screenshot 1)
-      const topWeight = (by / bannerH + 0.5) * 0.65 + 0.35;
-      const catenary = (1 - uNorm * uNorm) * 0.16 * topWeight;
-      const foldZ = Math.sin(uNorm * Math.PI * 2.5) * 0.04 * (1 - Math.abs(uNorm));
-      posAttr.setY(i, by + slopeShift - catenary);
-      posAttr.setZ(i, foldZ);
+      const catenary = (1 - uNorm * uNorm) * 0.045;
+      const waveZ = Math.sin(uNorm * Math.PI * 1.5) * 0.025 * (1 - Math.abs(uNorm));
+      bPos.setY(i, by + slopeShift - catenary);
+      bPos.setZ(i, waveZ);
     }
     bannerGeo.computeVertexNormals();
 
     const banner = new THREE.Mesh(bannerGeo, bannerMat);
-    banner.position.set(g.worldX, (yL + yR) * 0.5 + 1.62, g.worldZ);
+    banner.position.set(g.worldX, (yL + yR) * 0.5 + 1.32, g.worldZ);
     banner.castShadow = true;
 
-    const basePositions = new Float32Array((bannerGeo.attributes.position as THREE.BufferAttribute).array);
+    // Dezente farbige FIS-Schneemarkierung auf der korrekten Außenseite des Tors (dort wo die Ideallinie vorbeiführt!)
+    const outerStripeW = 1.35;
+    const stripeGeo = new THREE.PlaneGeometry(outerStripeW, 0.22, 6, 1);
+    stripeGeo.rotateX(-Math.PI / 2);
+    const stripeCenterLat = g.lateralOffset + g.side * (hw + outerStripeW * 0.5 + 0.08);
+    const sPos = stripeGeo.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < sPos.count; i++) {
+      const lx = sPos.getX(i);
+      const lz = sPos.getZ(i);
+      const sy = terrain.getHeightAt(stripeCenterLat + lx, g.dist - lz) + 0.045;
+      sPos.setY(i, sy);
+    }
+    stripeGeo.computeVertexNormals();
+    const snowOuterMarker = new THREE.Mesh(stripeGeo, bannerMat);
+    snowOuterMarker.position.set(terrain.getCenterX(g.dist) + stripeCenterLat, 0, g.worldZ);
 
-    gateGroup.add(leftPole, rightPole, banner);
+    gateGroup.add(leftPole, rightPole, banner, snowOuterMarker);
     group.add(gateGroup);
     gateVisuals.set(g.id, {
       gateId: g.id,
@@ -1671,8 +2290,8 @@ function buildGameplayProps(
       leftPole,
       rightPole,
       banner,
+      flags: [banner],
       baseColor,
-      basePositions,
       phase: g.id * 1.37,
     });
   }
@@ -1745,7 +2364,9 @@ function buildGameplayProps(
   });
   const obsPineMat = new THREE.MeshStandardMaterial({
     color: world.atmosphere.pineColor,
-    roughness: 0.85,
+    emissive: new THREE.Color(world.atmosphere.pineColor),
+    emissiveIntensity: isNight ? 0.14 : 0.24,
+    roughness: 0.84,
     flatShading: false,
   });
   const trunkMat = new THREE.MeshStandardMaterial({
@@ -1822,11 +2443,11 @@ export function buildWorldScene(
   const shadowRes = isHeadlessSw ? 768 : quality === 'ultra' ? 3072 : 1536;
   sunLight.shadow.mapSize.set(shadowRes, shadowRes);
   sunLight.shadow.camera.near = 4;
-  sunLight.shadow.camera.far = 165;
-  sunLight.shadow.camera.left = -32;
-  sunLight.shadow.camera.right = 32;
-  sunLight.shadow.camera.top = 32;
-  sunLight.shadow.camera.bottom = -32;
+  sunLight.shadow.camera.far = 175;
+  sunLight.shadow.camera.left = -46;
+  sunLight.shadow.camera.right = 46;
+  sunLight.shadow.camera.top = 42;
+  sunLight.shadow.camera.bottom = -42;
   sunLight.shadow.bias = -0.00035;
   sunLight.shadow.normalBias = 0.025;
   sunLight.shadow.radius = quality === 'ultra' ? 2.4 : 3.0;
@@ -1840,12 +2461,13 @@ export function buildWorldScene(
   }
 
   group.add(buildTerrainMesh(world, terrain));
+  group.add(buildIdealLineRibbon(world, terrain));
   group.add(buildDistantMountains(world, terrain));
   group.add(buildInstancedForestAndRocks(world, terrain, quality));
   group.add(buildFencesAndSigns(world, terrain));
 
-  // Detaillierte Alm-Hütten an Aussichtspunkten & Ziel
-  const chaletDists = [slope.length * 0.22, slope.length * 0.54, slope.length - 16];
+  // Detaillierte Alm-Hütten an Aussichtspunkten unterwegs (das Ziel hat seine eigene Après-Ski- & Schlepplift-Arena!)
+  const chaletDists = [slope.length * 0.22, slope.length * 0.54];
   chaletDists.forEach((d, idx) => {
     const side = idx % 2 === 0 ? -1 : 1;
     const hw = terrain.getHalfWidth(d);
@@ -1882,6 +2504,9 @@ export function buildWorldScene(
   const sf = buildStartAndFinish(world, terrain);
   group.add(sf.group);
 
+  const finishArena = buildFinishSpectatorArena(world, terrain);
+  group.add(finishArena.group);
+
   const props = buildGameplayProps(world, terrain);
   group.add(props.group);
 
@@ -1899,6 +2524,7 @@ export function buildWorldScene(
     finishFireworkAnchor: sf.finishAnchor,
     update: (dt: number, elapsed: number) => {
       skyUniforms.uTime.value = elapsed;
+      finishArena.update(dt, elapsed);
       if (gondolas) {
         for (const cab of gondolas.cabins) {
           cab.t = (cab.t + dt * cab.speed + 1) % 1;
@@ -1906,10 +2532,10 @@ export function buildWorldScene(
           cab.mesh.position.x = cx + (cab.t - 0.5) * 200;
         }
       }
-      // GPU-leichtgewichtiges Wind-Schwingen der Riesenslalom-Stoffbanner (ohne Buffer-Reupload!)
+      // GPU-leichtgewichtiges Wind-Schwingen der gespannten Torfahnen
       for (const gv of props.gateVisuals.values()) {
         const ph = gv.phase ?? 0;
-        gv.banner.rotation.x = Math.sin(elapsed * 4.1 + ph) * 0.085 + Math.cos(elapsed * 6.7 + ph) * 0.03;
+        gv.banner.rotation.x = Math.sin(elapsed * 4.4 + ph) * 0.09 + Math.cos(elapsed * 7.1 + ph) * 0.035;
       }
     },
     dispose: () => disposeObject3D(group),

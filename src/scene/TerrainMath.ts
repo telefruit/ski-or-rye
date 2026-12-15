@@ -5,6 +5,7 @@ export interface SlalomGate {
   id: number;
   dist: number;
   lateralOffset: number;
+  side: -1 | 1;
   worldX: number;
   worldZ: number;
   worldY: number;
@@ -88,6 +89,7 @@ export class TerrainMath {
   public readonly obstacles: Obstacle[] = [];
   public readonly ramps: JumpRamp[] = [];
   public readonly icePatches: IcePatch[] = [];
+  private idealKnots: { d: number; lat: number; slope: number }[] = [];
 
   constructor(slope: SlopeDef) {
     this.slope = slope;
@@ -211,18 +213,26 @@ export class TerrainMath {
     const base = this.slope.baseWidth;
     const ripple = Math.sin(dist * 0.024 + this.phase2) * 1.4;
     const startArena = (1 - THREE.MathUtils.smoothstep(dist, 0, 55)) * 4.5;
-    const finishArena = THREE.MathUtils.smoothstep(dist, this.slope.length - 75, this.slope.length) * 9.0;
+    const finishArena = THREE.MathUtils.smoothstep(dist, this.slope.length - 75, this.slope.length + 14) * 14.5;
     return Math.max(8.5, base + ripple + startArena + finishArena);
   }
 
   public getBaseElevation(dist: number): number {
     const d = Math.max(-60, dist);
-    const mainDrop = -d * this.slope.grade;
+    // Ab der Zielgeraden sanft in einen flachen Ziel-Stadionplatz (Zuschauer-Arena) auslaufen lassen
+    const flatStart = this.slope.length - 10;
+    const flatTrans = 22;
+    let effD = d;
+    if (d > flatStart) {
+      const ex = d - flatStart;
+      effD = flatStart + flatTrans * (1 - Math.exp(-ex / flatTrans)) * 0.88 + ex * 0.12;
+    }
+    const mainDrop = -effD * this.slope.grade;
     const roller =
       Math.sin(d * 0.017 + this.phase1) * 2.4 +
       Math.cos(d * 0.036 + this.phase2) * 0.85;
     const fade = THREE.MathUtils.smoothstep(d, 10, 80) *
-      (1 - THREE.MathUtils.smoothstep(d, this.slope.length - 45, this.slope.length + 20));
+      (1 - THREE.MathUtils.smoothstep(d, this.slope.length - 48, this.slope.length - 8));
     return mainDrop + roller * fade;
   }
 
@@ -300,60 +310,131 @@ export class TerrainMath {
     return false;
   }
 
+  public getIdealLineLateral(dist: number): number {
+    const knots = this.idealKnots;
+    if (knots.length === 0) return 0;
+    if (dist <= knots[0].d) return knots[0].lat;
+    const last = knots[knots.length - 1];
+    if (dist >= last.d) return last.lat;
+
+    let lo = 0;
+    let hi = knots.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (knots[mid].d <= dist) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+
+    const k0 = knots[lo];
+    const k1 = knots[hi];
+    const span = Math.max(0.01, k1.d - k0.d);
+    const t = THREE.MathUtils.clamp((dist - k0.d) / span, 0, 1);
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const h00 = 2 * t3 - 3 * t2 + 1;
+    const h10 = t3 - 2 * t2 + t;
+    const h01 = -2 * t3 + 3 * t2;
+    const h11 = t3 - t2;
+
+    const rawLat = h00 * k0.lat + h10 * span * k0.slope + h01 * k1.lat + h11 * span * k1.slope;
+    const safeLimit = Math.max(2.0, this.getHalfWidth(dist) - 1.4);
+    return THREE.MathUtils.clamp(rawLat, -safeLimit, safeLimit);
+  }
+
+  private buildIdealLineKnots(): void {
+    const len = this.slope.length;
+    this.idealKnots = [];
+    if (this.gates.length === 0) {
+      this.idealKnots.push({ d: 0, lat: 0, slope: 0 }, { d: len, lat: 0, slope: 0 });
+      return;
+    }
+
+    // Ideallinie führt jeweils mit sattem Schwung außen um die Torfahne herum:
+    // Rechtes Tor (side = +1) -> rechts um die Außenstange; Linkes Tor (side = -1) -> links um die Außenstange!
+    const passLats = this.gates.map((g) => {
+      const hw = this.getHalfWidth(g.dist);
+      const desiredOut = g.lateralOffset + g.side * (g.width * 0.5 + 1.15);
+      return THREE.MathUtils.clamp(desiredOut, -(hw - 2.2), hw - 2.2);
+    });
+
+    const firstD = this.gates[0].dist;
+    const firstLat = passLats[0];
+    this.idealKnots.push({ d: 0, lat: 0, slope: 0 });
+    const leadD = Math.max(20, firstD - 54);
+    this.idealKnots.push({
+      d: leadD,
+      lat: firstLat * 0.22,
+      slope: (firstLat * 0.78) / Math.max(18, firstD - leadD),
+    });
+
+    for (let i = 0; i < this.gates.length; i++) {
+      const g = this.gates[i];
+      const curLat = passLats[i];
+      const nextLat = i + 1 < this.gates.length ? passLats[i + 1] : 0;
+      const nextD = i + 1 < this.gates.length ? this.gates[i + 1].dist : len - 16;
+      const span = Math.max(14, nextD - g.dist);
+      // Sanftes „Hoch-Anfahren“: Scheitelpunkt knapp oberhalb der Torfahne, beim Passieren schon weich zum nächsten Tor ziehend
+      const slope = ((nextLat - curLat) / span) * 0.12;
+      this.idealKnots.push({ d: g.dist, lat: curLat, slope });
+    }
+
+    this.idealKnots.push({ d: len - 22, lat: 0, slope: 0 });
+    this.idealKnots.push({ d: len + 12, lat: 0, slope: 0 });
+  }
+
   private generateFeatures(rng: () => number): void {
     const len = this.slope.length;
-    const startSafe = 68;
-    const endSafe = len - 58;
+    const startSafe = 82;
+    const endSafe = len - 74;
     const usable = endSafe - startSafe;
 
-    // 1) Slalomtore abwechselnd links/rechts
+    // 1) Torfahnen (~Skifahrer-Breite zwischen 2 Stangen) weit auseinander gesetzt (längs ~110–125 m, quer ±8.5–15.2 m),
+    // damit man echte, langgezogene Carving-Bögen über die volle Pistenbreite fahren muss!
     const gateStep = usable / Math.max(1, this.slope.gateCount);
-    let side = rng() > 0.5 ? 1 : -1;
+    const gateFlagWidth = 0.98;
+    let side: -1 | 1 = rng() > 0.5 ? 1 : -1;
     for (let i = 0; i < this.slope.gateCount; i++) {
-      const dist = startSafe + gateStep * (i + 0.45) + (rng() - 0.5) * gateStep * 0.16;
+      const dist = startSafe + gateStep * (i + 0.45) + (rng() - 0.5) * gateStep * 0.1;
       const hw = this.getHalfWidth(dist);
-      const latMag = hw * (0.25 + rng() * 0.34);
+      const maxSafeGateLat = Math.max(6.8, hw - 6.8);
+      const latMag = THREE.MathUtils.clamp(
+        hw * (0.48 + rng() * 0.13),
+        8.2,
+        Math.min(15.2, maxSafeGateLat)
+      );
       const lateralOffset = side * latMag;
-      side *= -1;
+      const gateSide: -1 | 1 = side;
+      side = (side * -1) as -1 | 1;
 
       const worldX = this.getCenterX(dist) + lateralOffset;
       const worldZ = -dist;
       const worldY = this.getHeightAt(lateralOffset, dist);
-      const gateWidth = THREE.MathUtils.clamp(hw * 0.52, 5.2, 7.6);
 
       this.gates.push({
         id: i,
         dist,
         lateralOffset,
+        side: gateSide,
         worldX,
         worldZ,
         worldY,
-        width: gateWidth,
+        width: gateFlagWidth,
         colorType: i % 2 === 0 ? 'red' : 'blue',
         passed: false,
         missed: false,
       });
     }
 
-    // 2) Sprungschanzen sicher zwischen Toren platzieren
-    const jumpStep = usable / Math.max(1, this.slope.jumpCount + 1);
+    // Ideallinie außen um alle Torfahnen berechnen (bevor Hindernisse platziert werden!)
+    this.buildIdealLineKnots();
+
+    // 2) Sprungschanzen vorerst entfernt (this.ramps bleibt leer)
     for (let i = 0; i < this.slope.jumpCount; i++) {
-      const dist = startSafe + jumpStep * (i + 1) + (rng() - 0.5) * 14;
-      const hw = this.getHalfWidth(dist);
-      const lateralOffset = (rng() - 0.5) * hw * 0.7;
-      const worldX = this.getCenterX(dist) + lateralOffset;
-      const worldZ = -dist;
-      const worldY = this.getHeightAt(lateralOffset, dist);
-      this.ramps.push({
-        id: i,
-        dist,
-        lateralOffset,
-        worldX,
-        worldZ,
-        worldY,
-        width: 5.2,
-        length: 7.5,
-      });
+      rng();
+      rng();
     }
 
     // 3) Eisflächen (auf steileren Strecken)
@@ -377,11 +458,19 @@ export class TerrainMath {
       });
     }
 
-    // 4) Hindernisse (Tannen, Schneemänner, Felsen) — niemals in Tor-Nähe oder Start/Ziel!
+    // 4) Hindernisse (Tannen, Schneemänner, Felsen) — niemals auf der Ideallinie oder im Außenkorridor um ein Tor!
     const isClearOfKeyZones = (dist: number, lat: number, minPad: number): boolean => {
+      if (Math.abs(lat - this.getIdealLineLateral(dist)) < 2.6 + minPad) {
+        return false;
+      }
       for (const g of this.gates) {
-        if (Math.abs(dist - g.dist) < 16 && Math.abs(lat - g.lateralOffset) < g.width * 0.9 + minPad) {
-          return false;
+        if (Math.abs(dist - g.dist) < 16) {
+          // Gesamte breite Außenseite des Tors + Torfahne selbst großzügig von Hindernissen freihalten
+          const outerMin = g.side === 1 ? g.lateralOffset - 1.6 - minPad : g.lateralOffset - 10.5 - minPad;
+          const outerMax = g.side === 1 ? g.lateralOffset + 10.5 + minPad : g.lateralOffset + 1.6 + minPad;
+          if (lat >= outerMin && lat <= outerMax) {
+            return false;
+          }
         }
       }
       for (const r of this.ramps) {

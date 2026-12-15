@@ -1,17 +1,26 @@
 import * as THREE from 'three';
 import type { OutfitPattern } from '../types/game';
 
-let cachedSnow: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } | null = null;
+let cachedSnow: {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+} | null = null;
 let cachedWood: THREE.CanvasTexture | null = null;
 let cachedCandy: THREE.CanvasTexture | null = null;
 let cachedGlow: THREE.CanvasTexture | null = null;
 let cachedSpraySprite: THREE.CanvasTexture | null = null;
 let cachedSafetyNet: THREE.CanvasTexture | null = null;
+let cachedIdealLine: THREE.CanvasTexture | null = null;
 let cachedPantsWeave: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } | null = null;
 const cachedOutfitMaps = new Map<string, { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture }>();
 const cachedGateBanners = new Map<string, THREE.CanvasTexture>();
 
-export function getSnowTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture } {
+export function getSnowTextures(): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+} {
   if (cachedSnow) return cachedSnow;
 
   const size = 1024;
@@ -109,7 +118,56 @@ export function getSnowTextures(): { map: THREE.CanvasTexture; bumpMap: THREE.Ca
   bumpMap.anisotropy = 8;
   bumpMap.userData = { shared: true };
 
-  cachedSnow = { map, bumpMap };
+  // Echte RGB-Tangent-Space-Normal-Map aus dem Höhenfeld berechnen (Sobel-Filter, nahtlos gekachelt)
+  // -> deutlich plastischere Pistenrillen, Windverwehungen & Pulverschnee-Körnung als reines Bump-Mapping!
+  const normalCanvas = document.createElement('canvas');
+  normalCanvas.width = size;
+  normalCanvas.height = size;
+  const nCtx = normalCanvas.getContext('2d')!;
+  const srcData = bCtx.getImageData(0, 0, size, size).data;
+  const nImg = nCtx.createImageData(size, size);
+  const dstData = nImg.data;
+  const mask = size - 1;
+  const strength = 2.15;
+
+  const hAt = (x: number, y: number): number =>
+    srcData[((y & mask) * size + (x & mask)) * 4] / 255;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const tl = hAt(x - 1, y - 1);
+      const t = hAt(x, y - 1);
+      const tr = hAt(x + 1, y - 1);
+      const l = hAt(x - 1, y);
+      const r = hAt(x + 1, y);
+      const bl = hAt(x - 1, y + 1);
+      const b = hAt(x, y + 1);
+      const br = hAt(x + 1, y + 1);
+
+      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+      const invLen = 1 / Math.hypot(dX, dY, 1);
+
+      const nx = -dX * invLen;
+      const ny = dY * invLen;
+      const nz = invLen;
+
+      const idx = (y * size + x) * 4;
+      dstData[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      dstData[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      dstData[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      dstData[idx + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+
+  const normalMap = new THREE.CanvasTexture(normalCanvas);
+  normalMap.wrapS = THREE.RepeatWrapping;
+  normalMap.wrapT = THREE.RepeatWrapping;
+  normalMap.anisotropy = 8;
+  normalMap.userData = { shared: true };
+
+  cachedSnow = { map, bumpMap, normalMap };
   return cachedSnow;
 }
 
@@ -707,6 +765,56 @@ export function getFabricTextures(): { quilt: THREE.CanvasTexture; weave: THREE.
   const q = getOutfitPatternTextures('quilted-down', '#ffffff', '#e2e8f0');
   const p = getPantsFabricTexture();
   return { quilt: q.bumpMap, weave: p.map };
+}
+
+/** Leuchtende Slalom-Ideallinie mit Fahrtrichtungs-Chevrons auf dem Schnee. */
+export function getIdealLineTexture(): THREE.CanvasTexture {
+  if (cachedIdealLine) return cachedIdealLine;
+
+  const w = 128;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.clearRect(0, 0, w, h);
+
+  // Sanfter türkis-grüner Korridor-Schimmer mit weichen Rändern im Schnee
+  const bgGrad = ctx.createLinearGradient(0, 0, w, 0);
+  bgGrad.addColorStop(0.0, 'rgba(16, 185, 129, 0)');
+  bgGrad.addColorStop(0.18, 'rgba(6, 182, 212, 0.34)');
+  bgGrad.addColorStop(0.5, 'rgba(16, 185, 129, 0.58)');
+  bgGrad.addColorStop(0.82, 'rgba(6, 182, 212, 0.34)');
+  bgGrad.addColorStop(1.0, 'rgba(16, 185, 129, 0)');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Gestrichelte Kernspur + Richtungs-Pfeile (Chevrons) talwärts
+  ctx.fillStyle = 'rgba(236, 253, 245, 0.88)';
+  ctx.fillRect(w * 0.43, 18, w * 0.14, 88);
+  ctx.fillRect(w * 0.43, 146, w * 0.14, 88);
+
+  ctx.strokeStyle = 'rgba(254, 240, 138, 0.92)';
+  ctx.lineWidth = 9;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const cy of [74, 202]) {
+    ctx.beginPath();
+    ctx.moveTo(w * 0.25, cy - 22);
+    ctx.lineTo(w * 0.5, cy + 12);
+    ctx.lineTo(w * 0.75, cy - 22);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.userData = { shared: true };
+  cachedIdealLine = tex;
+  return tex;
 }
 
 /** Startnummer-Leibchen (wird pro Figur erzeugt und beim Aufräumen freigegeben). */

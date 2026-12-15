@@ -271,10 +271,13 @@ export interface RunResult {
   gateBonusSec: number;
   finalTime: number;
   gatesHit: number;
+  gatesMissed: number;
   gatesTotal: number;
+  gatePoints: number;
   maxSpeedKmh: number;
   crashes: number;
   offPisteFalls: number;
+  missedArena?: boolean;
   pointsEarned: number;
   ghostFrames: GhostFrame[];
 }
@@ -296,6 +299,7 @@ export type SerialStatus = 'disconnected' | 'connecting' | 'connected' | 'error'
 
 export interface InputSnapshot {
   steer: number;
+  carveDrive?: number;
   pitch: number;
   rawRollDeg: number;
   rawPitchDeg: number;
@@ -336,7 +340,9 @@ export interface HudLiveStats {
   speedKmh: number;
   progress: number;
   gatesHit: number;
+  gatesMissed: number;
   gatesTotal: number;
+  gatePoints: number;
   gateBonusSec: number;
   ghostDeltaSec: number | null;
   comboCount: number;

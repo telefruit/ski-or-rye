@@ -9,8 +9,13 @@ import {
   type ApresWheelPrompt,
 } from '../data/apresSkiGame';
 import { AI_RACERS } from '../data/aiRacers';
-import { AVATARS, AVATAR_MAP, HAIR_COLORS, HAIR_STYLES } from '../data/avatars';
-import { DONATE_CONFIG, DONATE_TIERS, type DonateTierId } from '../data/donateConfig';
+import { AVATARS, AVATAR_MAP, HAIR_COLORS, HAIR_STYLES, PLAYER_COLORS } from '../data/avatars';
+import {
+  DONATE_CONFIG,
+  DONATE_TIERS,
+  buildDonateCheckoutUrl,
+  type DonateTierId,
+} from '../data/donateConfig';
 import { ProfileStore } from '../data/ProfileStore';
 import { WORLDS, WORLD_MAP, getNextSlope } from '../data/worlds';
 import {
@@ -115,7 +120,8 @@ export class UIManager {
 
   // Après-Ski State
   private apresMode: 'party' | 'pitstop' = 'party';
-  private apresPitstopReason: 'lift-fall' | 'off-piste' = 'lift-fall';
+  private apresPitstopReason: 'lift-fall' | 'off-piste' | 'missed-arena' = 'lift-fall';
+  private missedArenaTimeout = 0;
   private lastOffPisteInfo: { reason: OffPisteReason; speedKmh: number; quipIdx: number } | null = null;
   private offPisteOverlayVisible = false;
   private apresMugsToasted = 0;
@@ -204,6 +210,7 @@ export class UIManager {
     hudSplit: document.getElementById('hud-ghost-split')!,
     hudSpeed: document.getElementById('hud-speed')!,
     hudGates: document.getElementById('hud-gates')!,
+    hudPoints: document.getElementById('hud-points')!,
     hudProgressFill: document.getElementById('hud-progress-fill')!,
     hudToast: document.getElementById('hud-toast')!,
     countdownBanner: document.getElementById('countdown-banner')!,
@@ -312,6 +319,7 @@ export class UIManager {
 
     // Initiale 3D-Szene laden
     const world = WORLD_MAP[this.selectedWorldId] ?? WORLDS[0];
+    this.engine.setArenaSpectators(this.buildArenaSpectators());
     this.engine.loadWorldAndSlope(world, world.slopes[0]);
     this.showScreen('title');
 
@@ -384,9 +392,15 @@ export class UIManager {
   }
 
   private bindEvents(): void {
-    const unlockAudio = () => this.sound.unlock();
-    window.addEventListener('pointerdown', unlockAudio, { once: true });
-    window.addEventListener('keydown', unlockAudio, { once: true });
+    const unlockAudio = () => {
+      if (!this.sound.isRunning()) {
+        this.sound.unlock();
+      }
+    };
+    window.addEventListener('click', unlockAudio);
+    window.addEventListener('pointerup', unlockAudio);
+    window.addEventListener('keydown', unlockAudio);
+    window.addEventListener('touchstart', unlockAudio, { passive: true });
 
     // Language Switcher
     this.el.langButtons.forEach((btn) => {
@@ -632,6 +646,10 @@ export class UIManager {
       if (this.apresPitstopReason === 'off-piste') {
         this.showScreen('countdown');
         this.engine.resumeAfterOffPiste(3.0);
+      } else if (this.apresPitstopReason === 'missed-arena') {
+        this.engine.returnToFinishOrbit();
+        this.renderFinishScreen();
+        this.showScreen('finish');
       } else {
         this.launchActiveHumanRace();
       }
@@ -846,6 +864,7 @@ export class UIManager {
   }
 
   private showScreen(next: ScreenState): void {
+    window.clearTimeout(this.missedArenaTimeout);
     this.screen = next;
     const screenMap: Record<ScreenState, HTMLElement> = {
       title: this.el.screens.title,
@@ -865,6 +884,8 @@ export class UIManager {
 
     this.avatarPreview.setActive(next === 'profiles');
     this.engine.setRenderPaused(next === 'profiles');
+    this.sound.setApresSkiMusicActive(next === 'apres-ski');
+    this.sound.setFinishCrowdActive(next === 'finish' && !this.lastFinishResult?.missedArena);
 
     if (next === 'profiles') {
       this.renderProfilesScreen();
@@ -1452,6 +1473,7 @@ export class UIManager {
   }
 
   private launchActiveHumanRace(): void {
+    window.clearTimeout(this.missedArenaTimeout);
     const stage = this.stageQueue[this.currentStageIdx];
     const participant = this.humanParticipants[this.activeHumanIdx];
     if (!stage || !participant) return;
@@ -1468,6 +1490,8 @@ export class UIManager {
     this.el.hudSplit.textContent = '';
     this.el.hudSpeed.textContent = '0 km/h';
     this.el.hudGates.textContent = `0 / ${stage.slope.gateCount}`;
+    this.el.hudPoints.textContent = t('podium.pts', { pts: 0 });
+    this.el.hudPoints.style.color = '';
     this.el.hudProgressFill.style.width = '0%';
     this.offPisteOverlayVisible = false;
     this.lastOffPisteInfo = null;
@@ -1475,8 +1499,81 @@ export class UIManager {
     this.el.hudEdgeWarning.hidden = true;
 
     const ghostRun = this.getBestGhostRun();
+    const spectators = this.buildArenaSpectators(participant.id, participant.avatarId);
     this.showScreen('countdown');
-    this.engine.startRace(stage.world, stage.slope, participant, ghostRun, []);
+    this.engine.startRace(stage.world, stage.slope, participant, ghostRun, [], spectators);
+  }
+
+  private buildArenaSpectators(activeId?: string, activeAvatarId?: AvatarId): RaceParticipant[] {
+    const list: RaceParticipant[] = [];
+    const seenIds = new Set<string>();
+    if (activeId) seenIds.add(activeId);
+
+    // 1) Alle anderen aktiven menschlichen Mitspieler im Match (stehen ganz vorne!)
+    for (const h of this.humanParticipants) {
+      if (!seenIds.has(h.id)) {
+        seenIds.add(h.id);
+        list.push(h);
+      }
+    }
+
+    // 2) Ausgewählte KI-Gegner im Match
+    for (const ai of this.aiParticipants) {
+      if (!seenIds.has(ai.id)) {
+        seenIds.add(ai.id);
+        list.push(ai);
+      }
+    }
+
+    // 3) Weitere gespeicherte Familien-/Spielerprofile
+    for (const p of this.profileStore.getProfiles()) {
+      if (!seenIds.has(p.id)) {
+        seenIds.add(p.id);
+        list.push({
+          id: p.id,
+          name: p.name,
+          avatarId: p.avatarId,
+          hairStyle: p.hairStyle,
+          hairColor: p.hairColor,
+          tier: p.tier,
+          color: p.color,
+          isAi: false,
+        });
+      }
+    }
+
+    // 4) Auf mindestens 6 jubelnde Figuren auffüllen, damit auch im Solo-Training Stimmung in der Ziel-Arena herrscht!
+    const usedAvatars = new Set<AvatarId>(list.map((p) => p.avatarId));
+    if (activeAvatarId) usedAvatars.add(activeAvatarId);
+    const fanFavorites: AvatarId[] = [
+      'yeti',
+      'penguin',
+      'santa',
+      'grandma-helga',
+      'dino-rexi',
+      'unicorn-flocke',
+      'dad-retro',
+      'elf-wuschel',
+    ];
+    for (const avId of fanFavorites) {
+      if (list.length >= 6) break;
+      if (usedAvatars.has(avId)) continue;
+      const def = AVATAR_MAP[avId];
+      if (!def) continue;
+      usedAvatars.add(avId);
+      list.push({
+        id: `arena-fan-${avId}`,
+        name: getAvatarText(avId).label,
+        avatarId: avId,
+        hairStyle: def.defaultHairStyle,
+        hairColor: def.defaultHairColor,
+        tier: def.category === 'kids' ? 'kids' : 'normal',
+        color: PLAYER_COLORS[list.length % PLAYER_COLORS.length],
+        isAi: true,
+      });
+    }
+
+    return list.slice(0, 8);
   }
 
   private getBestGhostRun(): RunResult | null {
@@ -1507,7 +1604,12 @@ export class UIManager {
 
     if (event.type === 'gate-pass') {
       const comboSuffix = event.combo >= 3 ? t('hud.gateCombo', { combo: event.combo }) : '';
-      this.showHudToast(`${t('hud.gateHit')}${comboSuffix}`);
+      this.showHudToast(`${t('hud.gateHit', { pts: event.pointsDelta })}${comboSuffix}`);
+      return;
+    }
+
+    if (event.type === 'gate-miss') {
+      this.showHudToast(t('hud.gateMiss', { pts: event.penaltyPoints }));
       return;
     }
 
@@ -1601,6 +1703,10 @@ export class UIManager {
     this.el.hudTimer.textContent = formatTime(stats.elapsedSec);
     this.el.hudSpeed.textContent = `${stats.speedKmh} km/h`;
     this.el.hudGates.textContent = `${stats.gatesHit} / ${stats.gatesTotal}`;
+    const ptsPrefix = stats.gatePoints > 0 ? '+' : '';
+    this.el.hudPoints.textContent = t('podium.pts', { pts: `${ptsPrefix}${stats.gatePoints}` });
+    this.el.hudPoints.style.color =
+      stats.gatePoints > 0 ? '#4ade80' : stats.gatePoints < 0 ? '#f87171' : '';
     this.el.hudProgressFill.style.width = `${Math.round(stats.progress * 100)}%`;
 
     if (stats.edgeDanger === -1) {
@@ -1653,9 +1759,13 @@ export class UIManager {
     this.el.finishGateBonus.textContent = `-${result.gateBonusSec.toFixed(2)} s`;
     this.el.finishFinalTime.textContent = formatTime(result.finalTime);
     this.el.finishMaxSpeed.textContent = `${result.maxSpeedKmh} km/h`;
+    const gatePtsFormatted =
+      result.gatePoints >= 0 ? `+${result.gatePoints}` : String(result.gatePoints);
     this.el.finishGatesSummary.textContent = t('finish.summary', {
       hit: result.gatesHit,
       total: result.gatesTotal,
+      missed: result.gatesMissed,
+      pts: gatePtsFormatted,
       crashes: result.crashes,
     });
 
@@ -1682,6 +1792,18 @@ export class UIManager {
 
     this.lastFinishResult = result;
     this.lastFinishParticipant = participant;
+
+    // Neben der Ziel-Arena durchs Ziel geschossen? Zeit & Punkte bleiben voll erhalten,
+    // aber nach kurzem Brems-Rutscher geht es zur Strafrunde an die Schirmbar!
+    if (result.missedArena && participant) {
+      this.showHudToast(t('hud.missedArenaToast'));
+      window.clearTimeout(this.missedArenaTimeout);
+      this.missedArenaTimeout = window.setTimeout(() => {
+        this.openApresSkiPitstop(participant, 'missed-arena');
+      }, 1300);
+      return;
+    }
+
     this.renderFinishScreen();
     this.showScreen('finish');
   }
@@ -1767,9 +1889,13 @@ export class UIManager {
       const emoji = part ? AVATAR_MAP[part.avatarId].emoji : '⛷️';
       const row = document.createElement('div');
       row.className = 'rank-row';
+      const ptsDisplay =
+        res.pointsEarned >= 0
+          ? t('podium.ptsPlus', { pts: res.pointsEarned })
+          : t('podium.pts', { pts: res.pointsEarned });
       row.innerHTML = `
         <span>${idx + 1}. ${res.isAi ? '🤖 ' : ''}${emoji} ${this.escapeHtml(res.participantName)}</span>
-        <span>${formatTime(res.finalTime)} · <strong>${this.escapeHtml(t('podium.ptsPlus', { pts: res.pointsEarned }))}</strong></span>
+        <span>${formatTime(res.finalTime)} · <strong>${this.escapeHtml(ptsDisplay)}</strong></span>
       `;
       this.el.podiumRunTable.appendChild(row);
     });
@@ -1835,7 +1961,7 @@ export class UIManager {
 
     allStageRuns.forEach((res, idx) => {
       const rank = idx + 1;
-      const pts = (pointTable[idx] ?? 2) + res.gatesHit;
+      const pts = (pointTable[idx] ?? 2) + res.gatePoints;
       res.pointsEarned = pts;
 
       if (this.tournamentTotals[res.playerId]) {
@@ -1882,7 +2008,26 @@ export class UIManager {
 
     this.el.apresMugCounter.textContent = this.formatMugCounter();
 
-    if (this.apresPitstopReason === 'off-piste') {
+    if (this.apresPitstopReason === 'missed-arena') {
+      const res = this.lastFinishResult;
+      const ptsStr = res ? (res.gatePoints >= 0 ? `+${res.gatePoints}` : String(res.gatePoints)) : '0';
+      const timeStr = res ? formatTime(res.finalTime) : '00:00.00';
+      this.el.apresKicker.textContent = t('apres.missedArenaKicker');
+      this.el.apresTitle.textContent = t('apres.missedArenaTitle', {
+        emoji: av.emoji,
+        name: fallenHuman.name,
+      });
+      this.el.apresPitstopHeading.textContent = t('apres.missedArenaHeading', {
+        drinkEmoji: drink.emoji,
+        drinkLabel: drink.label,
+      });
+      this.el.apresPitstopText.textContent = t('apres.missedArenaText', {
+        name: fallenHuman.name,
+        time: timeStr,
+        pts: ptsStr,
+      });
+      this.el.btnPitstopReturn.textContent = t('apres.pitstopMissedArenaReturnBtn');
+    } else if (this.apresPitstopReason === 'off-piste') {
       const reason = this.lastOffPisteInfo?.reason ?? 'cliff-curve';
       this.el.apresKicker.textContent = t('apres.offPisteKicker');
       this.el.apresTitle.textContent = t('apres.offPisteTitle', {
@@ -1912,7 +2057,7 @@ export class UIManager {
 
   private openApresSkiPitstop(
     fallenHuman: RaceParticipant,
-    reason: 'lift-fall' | 'off-piste' = 'lift-fall'
+    reason: 'lift-fall' | 'off-piste' | 'missed-arena' = 'lift-fall'
   ): void {
     this.apresMode = 'pitstop';
     this.apresPitstopReason = reason;
@@ -1922,7 +2067,11 @@ export class UIManager {
     this.el.apresPitstopPanel.hidden = false;
     this.el.apresPartyPanel.hidden = true;
 
-    this.engine.startApresSkiScene([fallenHuman], 'pitstop', reason === 'off-piste');
+    this.engine.startApresSkiScene(
+      [fallenHuman],
+      'pitstop',
+      reason === 'off-piste' || reason === 'missed-arena'
+    );
     this.sound.playApresFanfare();
     this.showScreen('apres-ski');
   }
@@ -2243,8 +2392,8 @@ export class UIManager {
       price: activeTier.priceHint,
     });
 
-    const trimmedUrl = DONATE_CONFIG.url.trim();
-    if (trimmedUrl) {
+    const checkoutUrl = buildDonateCheckoutUrl(activeTier);
+    if (checkoutUrl) {
       this.el.donateConfigHint.textContent = t('donate.hintExternal', {
         provider: DONATE_CONFIG.providerLabel,
       });
@@ -2285,9 +2434,10 @@ export class UIManager {
       this.engine.triggerApresCheers();
     }
 
-    const trimmedUrl = DONATE_CONFIG.url.trim();
-    if (/^https?:\/\//i.test(trimmedUrl)) {
-      window.open(trimmedUrl, '_blank', 'noopener,noreferrer');
+    const activeTier = DONATE_TIERS.find((item) => item.id === this.selectedDonateTierId) ?? DONATE_TIERS[1];
+    const checkoutUrl = buildDonateCheckoutUrl(activeTier);
+    if (/^https?:\/\//i.test(checkoutUrl)) {
+      window.open(checkoutUrl, '_blank', 'noopener,noreferrer');
       this.donateFeedbackExternal = true;
     } else {
       this.donateFeedbackExternal = false;
@@ -2309,6 +2459,8 @@ export class UIManager {
 
   public dispose(): void {
     cancelAnimationFrame(this.uiRaf);
+    this.sound.setApresSkiMusicActive(false);
+    this.sound.setFinishCrowdActive(false);
     this.avatarPreview.dispose();
   }
 }

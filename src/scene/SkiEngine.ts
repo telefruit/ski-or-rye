@@ -13,10 +13,11 @@ import type {
   SlopeDef,
   WorldDef,
 } from '../types/game';
-import { buildAvatarRig, type AvatarRig } from './AvatarBuilder';
+import { attachFloatingBadge, buildAvatarRig, type AvatarRig } from './AvatarBuilder';
 import { ApresSkiScene } from './ApresSkiScene';
 import { LiftScene } from './LiftScene';
 import { ParticleSystem } from './ParticleSystem';
+import { getSoftGlowTexture } from './ProceduralTextures';
 import { TerrainMath } from './TerrainMath';
 import { buildWorldScene, disposeObject3D, type BuiltWorld } from './WorldBuilder';
 
@@ -30,7 +31,8 @@ export type EngineMode =
   | 'apres-ski';
 
 export type EngineEvent =
-  | { type: 'gate-pass'; bonusSec: number; combo: number }
+  | { type: 'gate-pass'; bonusSec: number; pointsDelta: number; totalGatePoints: number; combo: number }
+  | { type: 'gate-miss'; penaltyPoints: number; totalGatePoints: number }
   | { type: 'crash'; kind: 'snowman' | 'tree' | 'boulder' }
   | { type: 'jump' }
   | { type: 'lift-fall' }
@@ -49,10 +51,17 @@ export interface AiPrecomputedRun {
   startOffsetLat: number;
 }
 
+interface ArenaSpectator {
+  rig: AvatarRig;
+  basePos: THREE.Vector3;
+  baseYaw: number;
+  phase: number;
+}
+
 class SkiTrackRibbon {
   public readonly group = new THREE.Group();
-  private readonly maxPts = 240;
-  private pts: { x: number; y: number; z: number; yaw: number; edge: number }[] = [];
+  private readonly maxPts = 360;
+  private pts: { x: number; y: number; z: number; yaw: number; steer: number; stanceHalf: number }[] = [];
   private leftPos: Float32Array;
   private rightPos: Float32Array;
   private leftCol: Float32Array;
@@ -67,7 +76,7 @@ class SkiTrackRibbon {
     const mat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.62,
+      opacity: 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
@@ -122,38 +131,48 @@ class SkiTrackRibbon {
     yaw: number,
     dist: number,
     grounded: boolean,
-    steerIntensity = 0
+    signedSteer = 0,
+    brakeFactor = 0
   ): void {
     if (!grounded) {
       this.lastDist = dist;
       return;
     }
-    if (dist - this.lastDist < 0.36) return;
+    if (dist - this.lastDist < 0.32) return;
     this.lastDist = dist;
 
-    this.pts.push({ x, y: y + 0.032, z, yaw, edge: Math.min(1, Math.abs(steerIntensity)) });
+    const clampedSteer = THREE.MathUtils.clamp(signedSteer, -1, 1);
+    const stanceHalf = 0.18 + Math.abs(clampedSteer) * 0.035 + brakeFactor * 0.065;
+    this.pts.push({ x, y: y + 0.03, z, yaw, steer: clampedSteer, stanceHalf });
     if (this.pts.length > this.maxPts) {
       this.pts.shift();
     }
 
     if (this.pts.length < 2) return;
-    this.updateStrip(this.leftPos, this.leftCol, this.leftGeo, -0.18);
-    this.updateStrip(this.rightPos, this.rightCol, this.rightGeo, 0.18);
+    this.updateStrip(this.leftPos, this.leftCol, this.leftGeo, -1);
+    this.updateStrip(this.rightPos, this.rightCol, this.rightGeo, 1);
   }
 
   private updateStrip(
     positions: Float32Array,
     colors: Float32Array,
     geo: THREE.BufferGeometry,
-    skiOffset: number
+    sideSign: -1 | 1
   ): void {
     const n = this.pts.length;
-    const baseHalfW = 0.068;
+    const baseHalfW = 0.078;
 
     for (let i = 0; i < n; i++) {
       const p = this.pts[i];
       const ageFrac = i / Math.max(1, n - 1); // 0 = älteste Spur hinten, 1 = direkt unterm Ski
-      const halfW = baseHalfW + p.edge * 0.022;
+      const absEdge = Math.abs(p.steer);
+      // Der kurvenäußere Ski (links bei Rechtskurve steer > 0, rechts bei Linkskurve steer < 0)
+      // gräbt eine tiefere, markantere blaue Carving-Rille in den Schnee (wie im Referenz-Video!)
+      const isOuterSki = (p.steer > 0.05 && sideSign === -1) || (p.steer < -0.05 && sideSign === 1);
+      const skiLoad = isOuterSki ? Math.min(1, 0.35 + absEdge * 0.85) : Math.max(0.18, 0.38 - absEdge * 0.16);
+      const halfW = baseHalfW + skiLoad * 0.038;
+      const skiOffset = sideSign * p.stanceHalf;
+
       const cosY = Math.cos(p.yaw);
       const sinY = Math.sin(p.yaw);
       const cx = p.x + cosY * skiOffset;
@@ -168,11 +187,11 @@ class SkiTrackRibbon {
       positions[(vIdx + 1) * 3 + 1] = p.y;
       positions[(vIdx + 1) * 3 + 2] = cz - sinY * halfW;
 
-      // Kühler eisblauer Rillenschatten (tiefer eingegraben beim starken Carven, sanft verblassend nach hinten)
-      const fade = THREE.MathUtils.lerp(0.88, 0.56 - p.edge * 0.14, ageFrac);
-      const r = fade * 0.84;
-      const g = fade * 0.93;
-      const b = Math.min(1, fade * 1.06);
+      // Realistischer kühler Gletscherblau-Schatten in der geschnittenen Schneerille
+      const depthShade = THREE.MathUtils.lerp(0.9, 0.54 - skiLoad * 0.16, Math.pow(ageFrac, 0.65));
+      const r = depthShade * 0.72;
+      const g = depthShade * 0.86;
+      const b = Math.min(1, depthShade * 1.08);
       colors[vIdx * 3] = r;
       colors[vIdx * 3 + 1] = g;
       colors[vIdx * 3 + 2] = b;
@@ -215,7 +234,9 @@ export function simulateAiRun(
   const frames: GhostFrame[] = [{ time: 0, dist: 0, lateralX: 0, lean: 0, crouch: 0, airY: 0 }];
   const gateDecisions = terrain.gates.map((g, idx) => {
     const hash = Math.abs(Math.sin((idx + 1) * 12.9898 + seedOffset * 78.233));
-    return hash <= gateSkill ? g.lateralOffset : g.lateralOffset * 0.45;
+    const correctOuterLat = g.lateralOffset + g.side * (g.width * 0.5 + 0.95);
+    const wrongInnerLat = g.lateralOffset - g.side * 0.9;
+    return hash <= gateSkill ? correctOuterLat : wrongInnerLat;
   });
 
   const baseMaxMs = (slope.baseTopSpeedKmh / 3.6) * speedScale;
@@ -228,14 +249,20 @@ export function simulateAiRun(
 
     while (gateIdx < terrain.gates.length && terrain.gates[gateIdx].dist < dist) {
       const g = terrain.gates[gateIdx];
-      if (Math.abs(lat - g.lateralOffset) <= g.width * 0.5 + 0.5) {
+      const outerPole = g.lateralOffset + g.side * (g.width * 0.5);
+      const maxOut = terrain.getHalfWidth(g.dist) + 2.2;
+      const ok =
+        g.side === 1
+          ? lat >= outerPole - 0.25 && lat <= maxOut
+          : lat <= outerPole + 0.25 && lat >= -maxOut;
+      if (ok) {
         gatesHit++;
       }
       gateIdx++;
     }
 
-    let targetLat = 0;
-    if (gateIdx < terrain.gates.length) {
+    let targetLat = terrain.getIdealLineLateral(dist + 8);
+    if (gateIdx < terrain.gates.length && Math.abs(terrain.gates[gateIdx].dist - dist) < 22) {
       targetLat = gateDecisions[gateIdx];
     }
 
@@ -319,6 +346,8 @@ export function simulateAiRun(
   }
 
   frames.push({ time, dist: slope.length, lateralX: lat, lean: 0, crouch: 0, airY: 0 });
+  const gatesMissed = Math.max(0, slope.gateCount - gatesHit);
+  const gatePoints = gatesHit * 10 - gatesMissed * 15;
   const gateBonusSec = gatesHit * 0.5;
   const finalTime = Math.max(1.0, time - gateBonusSec);
 
@@ -331,7 +360,9 @@ export function simulateAiRun(
     gateBonusSec,
     finalTime,
     gatesHit,
+    gatesMissed,
     gatesTotal: slope.gateCount,
+    gatePoints,
     maxSpeedKmh: Math.round(maxSpeedKmh),
     crashes,
     offPisteFalls: 0,
@@ -349,6 +380,7 @@ export class SkiEngine {
   private particles = new ParticleSystem();
   private skiTracks = new SkiTrackRibbon();
   private skierFillLight = new THREE.PointLight('#fff8eb', 6.5, 14, 1.5);
+  private skierContactShadow: THREE.Mesh;
 
   private activeWorld: WorldDef | null = null;
   private activeSlope: SlopeDef | null = null;
@@ -356,6 +388,8 @@ export class SkiEngine {
   private builtWorld: BuiltWorld | null = null;
 
   private playerRig: AvatarRig | null = null;
+  private spectatorRigs: ArenaSpectator[] = [];
+  private cachedSpectators: RaceParticipant[] = [];
   private currentParticipant: RaceParticipant | null = null;
   private ghostRun: RunResult | null = null;
 
@@ -368,10 +402,17 @@ export class SkiEngine {
 
   private flyDist = 20;
 
-  // Renn-Physikzustand
+  // Renn-Physikzustand & Biomechanik
   private dist = 0;
   private lateralX = 0;
   private lateralVel = 0;
+  private heading = 0;
+  private carveLean = 0;
+  private prevCarveLean = 0;
+  private unweightOffset = 0;
+  private polePlantLeft = 0;
+  private polePlantRight = 0;
+  private lastPoleSide: -1 | 0 | 1 = 0;
   private forwardSpeed = 0;
   private maxSpeedKmh = 0;
   private airHeight = 0;
@@ -381,6 +422,8 @@ export class SkiEngine {
   private countdownTimer = 0;
   private lastCountdownStep = -1;
   private gatesHit = 0;
+  private gatesMissed = 0;
+  private gatePoints = 0;
   private comboCount = 0;
   private crashes = 0;
   private crashWobbleTimer = 0;
@@ -397,6 +440,7 @@ export class SkiEngine {
   private tumblePos = new THREE.Vector3();
   private tumbleVel = new THREE.Vector3();
   private lastRampId = -1;
+  private finishedOutsideArena = false;
   private recordedGhost: GhostFrame[] = [];
   private ghostRecordAccum = 0;
   private fireworkTimer = 0;
@@ -406,7 +450,7 @@ export class SkiEngine {
   private camYawSmooth = 0;
   private camYSmooth = 5;
   private lookYSmooth = 0;
-  private cameraPreset: CameraPreset = 'close';
+  private cameraPreset: CameraPreset = 'standard';
   private quality: GraphicsQuality = 'high';
 
   private board: BoardController;
@@ -461,6 +505,23 @@ export class SkiEngine {
     this.raceScene.add(this.particles.group);
     this.raceScene.add(this.skiTracks.group);
     this.raceScene.add(this.skierFillLight);
+
+    // Kühler, weicher Kontaktschatten direkt auf dem Schnee unter dem Skifahrer (wie im Referenz-Video!)
+    const shadowGeo = new THREE.PlaneGeometry(1.75, 2.35);
+    shadowGeo.rotateX(-Math.PI / 2);
+    const shadowMat = new THREE.MeshBasicMaterial({
+      map: getSoftGlowTexture(),
+      color: '#4b6b94',
+      transparent: true,
+      opacity: 0.44,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.skierContactShadow = new THREE.Mesh(shadowGeo, shadowMat);
+    this.skierContactShadow.visible = false;
+    this.raceScene.add(this.skierContactShadow);
 
     window.addEventListener('resize', this.handleResize);
     this.lastFrameMs = performance.now();
@@ -525,6 +586,7 @@ export class SkiEngine {
       }
       this.builtWorld = buildWorldScene(w, s, this.terrain, this.quality);
       this.raceScene.add(this.builtWorld.group);
+      this.spawnArenaSpectators(this.cachedSpectators);
     }
   }
 
@@ -558,6 +620,7 @@ export class SkiEngine {
     this.terrain = new TerrainMath(slope);
     this.builtWorld = buildWorldScene(world, slope, this.terrain, this.quality);
     this.raceScene.add(this.builtWorld.group);
+    this.spawnArenaSpectators(this.cachedSpectators);
 
     this.raceScene.fog = new THREE.FogExp2(
       world.atmosphere.fogColor,
@@ -629,15 +692,146 @@ export class SkiEngine {
     }
   }
 
+  public returnToFinishOrbit(): void {
+    this.mode = 'finish-orbit';
+    this.paused = false;
+  }
+
+  public setArenaSpectators(spectators: RaceParticipant[]): void {
+    this.cachedSpectators = spectators.slice(0, 8);
+    this.spawnArenaSpectators(this.cachedSpectators);
+  }
+
+  private clearSpectators(): void {
+    for (const sp of this.spectatorRigs) {
+      this.raceScene.remove(sp.rig.root);
+      disposeObject3D(sp.rig.root);
+    }
+    this.spectatorRigs = [];
+  }
+
+  private spawnArenaSpectators(spectators: RaceParticipant[]): void {
+    this.clearSpectators();
+    if (!this.terrain || !this.activeSlope || spectators.length === 0) return;
+
+    const len = this.activeSlope.length;
+    const spots: [number, number][] = [
+      [-10.3, len + 7.2],
+      [10.3, len + 7.2],
+      [-9.8, len + 15.2],
+      [10.0, len + 15.2],
+      [-5.3, len + 21.9],
+      [5.3, len + 21.9],
+      [-7.8, len + 20.8],
+      [7.8, len + 20.8],
+    ];
+
+    const focusX = this.terrain.getCenterX(len + 9.5);
+    const focusZ = -(len + 9.5);
+
+    spectators.slice(0, spots.length).forEach((part, idx) => {
+      const [lat, d] = spots[idx];
+      const wx = this.terrain!.getCenterX(d) + lat;
+      const wy = this.terrain!.getHeightAt(lat, d);
+      const wz = -d;
+
+      const rig = buildAvatarRig({
+        avatarId: part.avatarId,
+        hairStyle: part.hairStyle,
+        hairColor: part.hairColor,
+      });
+      // Skier & Stöcke stehen im Holz-Skiständer neben der Schirmbar!
+      rig.leftSki.visible = false;
+      rig.rightSki.visible = false;
+      rig.poles.forEach((p) => {
+        p.visible = false;
+      });
+      attachFloatingBadge(rig.root, part.name, part.color);
+
+      // Dampfender Jagertee- bzw. Kinderpunsch-Becher in der rechten Hand
+      const mugGroup = new THREE.Group();
+      const mugBody = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.11, 0.09, 0.22, 10),
+        new THREE.MeshStandardMaterial({
+          color: part.tier === 'kids' ? '#38bdf8' : '#b45309',
+          roughness: 0.4,
+        })
+      );
+      const drinkTop = new THREE.Mesh(
+        new THREE.CircleGeometry(0.095, 10),
+        new THREE.MeshBasicMaterial({ color: part.tier === 'kids' ? '#fde047' : '#d97706' })
+      );
+      drinkTop.rotation.x = -Math.PI / 2;
+      drinkTop.position.y = 0.112;
+      mugGroup.add(mugBody, drinkTop);
+      mugGroup.position.set(0.11, -0.27, -0.22);
+      rig.rightArm.add(mugGroup);
+
+      const basePos = new THREE.Vector3(wx, wy, wz);
+      const baseYaw = Math.atan2(wx - focusX, wz - focusZ);
+      rig.root.position.copy(basePos);
+      rig.root.rotation.y = baseYaw;
+      this.raceScene.add(rig.root);
+
+      this.spectatorRigs.push({
+        rig,
+        basePos,
+        baseYaw,
+        phase: idx * 0.95,
+      });
+    });
+  }
+
+  private updateSpectators(): void {
+    if (this.spectatorRigs.length === 0 || !this.activeSlope) return;
+    const excited =
+      this.mode === 'finish-orbit' ||
+      (this.mode === 'racing' && this.dist > this.activeSlope.length - 110);
+    const bounceFreq = excited ? 9.2 : 4.8;
+    const bounceAmp = excited ? 0.28 : 0.09;
+
+    for (const sp of this.spectatorRigs) {
+      const hop = Math.abs(Math.sin(this.globalTime * bounceFreq + sp.phase)) * bounceAmp;
+      sp.rig.root.position.set(sp.basePos.x, sp.basePos.y + hop, sp.basePos.z);
+
+      let targetYaw = sp.baseYaw;
+      if (this.playerRig && excited) {
+        const px = this.playerRig.root.position.x;
+        const pz = this.playerRig.root.position.z;
+        targetYaw = Math.atan2(sp.basePos.x - px, sp.basePos.z - pz);
+      }
+      sp.rig.root.rotation.y = targetYaw + Math.sin(this.globalTime * 2.5 + sp.phase) * 0.14;
+      sp.rig.bodyPivot.rotation.z = Math.sin(this.globalTime * 4.4 + sp.phase) * 0.11;
+
+      if (excited) {
+        sp.rig.leftArm.rotation.x = -2.25 + Math.sin(this.globalTime * 10.5 + sp.phase) * 0.34;
+        sp.rig.rightArm.rotation.x = -1.75 + Math.cos(this.globalTime * 9.5 + sp.phase) * 0.28;
+        sp.rig.leftArm.rotation.z = -0.26;
+        sp.rig.rightArm.rotation.z = 0.24;
+      } else {
+        sp.rig.leftArm.rotation.x = -0.65 + Math.sin(this.globalTime * 4.2 + sp.phase) * 0.22;
+        sp.rig.rightArm.rotation.x = -1.05 + Math.cos(this.globalTime * 3.8 + sp.phase) * 0.14;
+        sp.rig.leftArm.rotation.z = -0.14;
+        sp.rig.rightArm.rotation.z = 0.14;
+      }
+    }
+  }
+
   public startRace(
     world: WorldDef,
     slope: SlopeDef,
     participant: RaceParticipant,
     ghostRun: RunResult | null,
-    aiPrecomputed: AiPrecomputedRun[] = []
+    aiPrecomputed: AiPrecomputedRun[] = [],
+    spectators?: RaceParticipant[]
   ): void {
+    if (spectators) {
+      this.cachedSpectators = spectators.slice(0, 8);
+    }
     this.loadWorldAndSlope(world, slope);
     if (!this.terrain || !this.builtWorld) return;
+
+    this.spawnArenaSpectators(this.cachedSpectators);
 
     this.terrain.resetDynamicFlags();
     this.resetWorldPropVisuals();
@@ -662,9 +856,17 @@ export class SkiEngine {
     void aiPrecomputed;
 
     // Startzustand
+    this.board.resetSteerState();
     this.dist = 0;
     this.lateralX = 0;
     this.lateralVel = 0;
+    this.heading = 0;
+    this.carveLean = 0;
+    this.prevCarveLean = 0;
+    this.unweightOffset = 0;
+    this.polePlantLeft = 0;
+    this.polePlantRight = 0;
+    this.lastPoleSide = 0;
     this.forwardSpeed = 0;
     this.maxSpeedKmh = 0;
     this.airHeight = 0;
@@ -672,6 +874,8 @@ export class SkiEngine {
     this.inAir = false;
     this.elapsedSec = 0;
     this.gatesHit = 0;
+    this.gatesMissed = 0;
+    this.gatePoints = 0;
     this.comboCount = 0;
     this.crashes = 0;
     this.crashWobbleTimer = 0;
@@ -683,6 +887,7 @@ export class SkiEngine {
     this.tumbleLanded = false;
     this.tumbleSettledEmitted = false;
     this.lastRampId = -1;
+    this.finishedOutsideArena = false;
     this.recordedGhost = [{ time: 0, dist: 0, lateralX: 0, lean: 0, crouch: 0, airY: 0 }];
     this.ghostRecordAccum = 0;
 
@@ -710,15 +915,16 @@ export class SkiEngine {
       if (!vis) continue;
       const isNight = this.activeWorld?.atmosphere.isNight ?? false;
       [vis.leftPole, vis.rightPole].forEach((pole) => {
+        pole.rotation.set(0, 0, 0);
         const mat = pole.material as THREE.MeshStandardMaterial;
         mat.color.copy(vis.baseColor);
         mat.emissive.copy(isNight ? vis.baseColor : new THREE.Color('#000000'));
-        mat.emissiveIntensity = isNight ? 0.58 : 0;
+        mat.emissiveIntensity = isNight ? 0.62 : 0;
       });
       const bMat = vis.banner.material as THREE.MeshStandardMaterial;
       bMat.color.set(bMat.map ? '#ffffff' : vis.baseColor);
       bMat.emissive.copy(isNight ? vis.baseColor : new THREE.Color('#000000'));
-      bMat.emissiveIntensity = isNight ? 0.42 : 0;
+      bMat.emissiveIntensity = isNight ? 0.48 : 0;
     }
 
     for (const o of this.terrain.obstacles) {
@@ -730,6 +936,7 @@ export class SkiEngine {
   }
 
   private clearRacers(): void {
+    this.skierContactShadow.visible = false;
     if (this.playerRig) {
       this.raceScene.remove(this.playerRig.root);
       disposeObject3D(this.playerRig.root);
@@ -779,6 +986,7 @@ export class SkiEngine {
       this.builtWorld.update(dt, this.globalTime);
       this.builtWorld.skyMesh.position.copy(this.camera.position);
     }
+    this.updateSpectators();
 
     if (this.mode === 'menu-flyover') {
       this.updateFlyover(dt);
@@ -892,12 +1100,44 @@ export class SkiEngine {
     const hw = this.terrain.getHalfWidth(this.dist);
     const offPiste = Math.abs(this.lateralX) > hw;
 
+    // Progressives Kanten-Aufkanten + Biomechanik (Hoch-Tief-Entlastung & Stockeinsatz beim Schwungansatz!)
+    this.prevCarveLean = this.carveLean;
+    const leanResp = this.inAir ? 4.2 : onIce ? 7.5 : 15.0;
+    this.carveLean += (input.steer - this.carveLean) * (1 - Math.exp(-leanResp * dt));
+
+    // Hoch-Entlastung beim Kantenwechsel (wenn |carveLean| abnimmt oder durch 0 schwingt)
+    const dAbsLean = (Math.abs(this.carveLean) - Math.abs(this.prevCarveLean)) / Math.max(0.004, dt);
+    const crossedZero = Math.sign(this.carveLean) !== Math.sign(this.prevCarveLean) && Math.abs(this.carveLean) > 0.02;
+    const targetUnweight = crossedZero
+      ? 0.085
+      : dAbsLean < -0.25
+        ? Math.min(0.075, -dAbsLean * 0.032)
+        : 0;
+    this.unweightOffset += (targetUnweight - this.unweightOffset) * (1 - Math.exp(-9.5 * dt));
+
+    // Aktiver Stockeinsatz am Kurveninnenarm beim Einleiten einer neuen Kurve
+    const activeDrive = input.carveDrive ?? input.steer;
+    const turnSide: -1 | 0 | 1 = activeDrive > 0.08 ? 1 : activeDrive < -0.08 ? -1 : 0;
+    if (turnSide !== 0 && turnSide !== this.lastPoleSide) {
+      this.lastPoleSide = turnSide;
+      if (turnSide === 1) {
+        this.polePlantRight = 1.0;
+      } else {
+        this.polePlantLeft = 1.0;
+      }
+    } else if (turnSide === 0 && Math.abs(this.carveLean) < 0.06) {
+      this.lastPoleSide = 0;
+    }
+    this.polePlantLeft = Math.max(0, this.polePlantLeft - dt * 1.9);
+    this.polePlantRight = Math.max(0, this.polePlantRight - dt * 1.9);
+
     let targetTopMs = baseMaxMs * (1 + tuckFactor * 0.16 - brakeFactor * 0.42);
     if (offPiste) targetTopMs *= 0.62;
     if (this.crashWobbleTimer > 0) targetTopMs *= 0.55;
-    targetTopMs *= 1 - Math.abs(input.steer) * 0.08;
+    targetTopMs *= 1 - Math.abs(this.carveLean) * 0.08 - (1 - Math.cos(this.heading)) * 0.08;
 
-    const gradeAccel = 14.5 * this.activeSlope.grade * 4.0 * (1 + tuckFactor * 0.3);
+    const gradeAccel =
+      14.5 * this.activeSlope.grade * 4.0 * Math.max(0.6, Math.cos(this.heading)) * (1 + tuckFactor * 0.3);
     if (this.forwardSpeed < targetTopMs) {
       this.forwardSpeed = Math.min(targetTopMs, this.forwardSpeed + gradeAccel * dt);
     } else {
@@ -905,26 +1145,50 @@ export class SkiEngine {
       this.forwardSpeed = Math.max(targetTopMs, this.forwardSpeed - decel * dt);
     }
 
-    const maxLatVel = 15.5 * tier.steerResp;
-    const curvature = this.terrain.getCurveCurvature(this.dist);
-    const curveScale = tier.id === 'kids' ? 0.24 : tier.id === 'pro' ? 0.56 : 0.42;
-    const centrifugalVel = THREE.MathUtils.clamp(
-      -curvature * this.forwardSpeed * this.forwardSpeed * curveScale * (onIce ? 1.38 : 1.0),
-      -12.5,
-      12.5
-    );
-    const desiredLatVel = input.steer * maxLatVel * (onIce ? 1.15 : 1.0) + centrifugalVel;
-    const grip = this.inAir ? 2.2 : onIce ? 3.2 : 9.8 * tier.steerResp;
-    this.lateralVel += (desiredLatVel - this.lateralVel) * (1 - Math.exp(-grip * dt));
+    // Realistische Carving-Richtungsphysik:
+    // - Solange man aufkantet (drive != 0), dreht der Ski entlang seines Carving-Bogens
+    //   (mit athletischem Kanten-Rebound beim Gegenlenken in die nächste Kurve).
+    // - Sobald man sich nach der Kurve aufrichtet (drive == 0), HÄLT der Skifahrer seine neue Richtung
+    //   und zieht NICHT künstlich in die Geradeausfahrt zurück!
+    const drive = input.carveDrive ?? input.steer;
+    const maxHeading = 0.74;
+    if (Math.abs(drive) > 0.01) {
+      const counterTurn =
+        Math.abs(this.heading) > 0.02 && Math.sign(drive) !== Math.sign(this.heading);
+      const modifier = counterTurn
+        ? 1.0 + 0.48 * (Math.abs(this.heading) / maxHeading)
+        : Math.max(0.08, 1.0 - Math.pow(Math.abs(this.heading) / maxHeading, 2.2));
+      // Ruhige, langgezogene Carving-Drehrate (kein schlagartiges Abbiegen nach wenigen 100 ms!)
+      const baseTurnRate = 1.18 * tier.steerResp;
+      const turnGrip = this.inAir ? 0.22 : onIce ? 0.48 : 1.0;
+      this.heading += drive * baseTurnRate * modifier * turnGrip * dt;
+    } else if (!this.inAir) {
+      // Auf flachem Ski bleibt die eingeschlagene Richtung erhalten (nur minimalster Hangabtrieb)
+      this.heading *= Math.exp(-0.032 * dt);
+    }
+    this.heading = THREE.MathUtils.clamp(this.heading, -maxHeading, maxHeading);
 
-    this.dist += this.forwardSpeed * dt;
+    const curvature = this.terrain.getCurveCurvature(this.dist);
+    const curveScale = tier.id === 'kids' ? 0.12 : tier.id === 'pro' ? 0.3 : 0.21;
+    const centrifugalVel = THREE.MathUtils.clamp(
+      -curvature * this.forwardSpeed * this.forwardSpeed * curveScale * (onIce ? 1.35 : 1.0),
+      -6.8,
+      6.8
+    );
+
+    const pisteForwardSpeed = this.forwardSpeed * Math.cos(this.heading);
+    const desiredLatVel = this.forwardSpeed * Math.sin(this.heading) + centrifugalVel;
+    const edgeGrip = this.inAir ? 2.2 : onIce ? 3.2 : 14.0 * tier.steerResp;
+    this.lateralVel += (desiredLatVel - this.lateralVel) * (1 - Math.exp(-edgeGrip * dt));
+
+    this.dist += Math.max(1.5, pisteForwardSpeed) * dt;
     this.lateralX += this.lateralVel * dt;
 
     const side: -1 | 1 = this.lateralX < 0 ? -1 : 1;
     const cliffStr = this.terrain.getCliffStrength(this.dist, side);
     const cliffAhead = this.terrain.getCliffStrength(this.dist + 22, side);
     const hasSafetyNet =
-      cliffStr <= 0.16 && this.dist >= 16 && this.dist <= this.activeSlope.length - 14;
+      cliffStr <= 0.16 && this.dist >= 16 && this.dist <= this.activeSlope.length - 30;
 
     this.edgeDanger =
       (!hasSafetyNet && Math.abs(this.lateralX) > hw * 0.76 && cliffStr > 0.16) ||
@@ -940,6 +1204,9 @@ export class SkiEngine {
         if (Math.sign(this.lateralVel) === side) {
           this.lateralVel = -side * Math.min(2.4, Math.abs(this.lateralVel) * 0.28);
         }
+        if (Math.sign(this.heading) === side) {
+          this.heading = -side * Math.min(0.16, Math.abs(this.heading) * 0.3);
+        }
         this.forwardSpeed *= Math.max(0.85, 1 - 1.5 * dt);
       }
     } else {
@@ -954,7 +1221,7 @@ export class SkiEngine {
     const worldZ = -this.dist;
     const groundY = this.terrain.getHeightAtWorld(worldX, worldZ);
 
-    if (this.offPisteGraceTimer <= 0 && this.dist > 30 && this.dist < this.activeSlope.length - 30) {
+    if (this.offPisteGraceTimer <= 0 && this.dist > 30 && this.dist < this.activeSlope.length - 36) {
       let cliffMargin = tier.id === 'kids' ? 2.1 : tier.id === 'pro' ? 0.75 : 1.15;
       if (this.forwardSpeed > baseMaxMs * 0.9) cliffMargin = Math.max(0.45, cliffMargin - 0.35);
       const hitCliff = cliffStr >= 0.25 && Math.abs(this.lateralX) > hw + cliffMargin;
@@ -1009,17 +1276,46 @@ export class SkiEngine {
     for (const g of this.terrain.gates) {
       if (g.passed || g.missed) continue;
       if (this.dist >= g.dist) {
-        const hitHalfWidth = g.width * 0.5 * tier.gateAssistWidth + 0.55;
-        if (Math.abs(this.lateralX - g.lateralOffset) <= hitHalfWidth) {
+        // Echtes Umfahren der Torfahne auf der Außenseite:
+        // Steht das Tor rechts (g.side === +1), muss man RECHTS daran vorbeifahren;
+        // steht das Tor links (g.side === -1), muss man LINKS daran vorbeifahren!
+        const outerPoleLat = g.lateralOffset + g.side * (g.width * 0.5);
+        const forgive = 0.3 * tier.gateAssistWidth;
+        const maxOuter = hw + 2.4;
+        const passedCorrectOutside =
+          g.side === 1
+            ? this.lateralX >= outerPoleLat - forgive && this.lateralX <= maxOuter
+            : this.lateralX <= outerPoleLat + forgive && this.lateralX >= -maxOuter;
+
+        if (passedCorrectOutside) {
           g.passed = true;
           this.gatesHit++;
           this.comboCount++;
+          const pointsDelta = this.comboCount >= 3 ? 15 : 10;
+          this.gatePoints += pointsDelta;
           this.sound.playGatePass(this.comboCount);
-          this.markGatePassedVisual(g.id);
-          this.callbacks.onEvent({ type: 'gate-pass', bonusSec: 0.5, combo: this.comboCount });
+          const brushedOuterPole = Math.abs(this.lateralX - outerPoleLat) < 0.48;
+          this.markGatePassedVisual(g.id, g.side, brushedOuterPole);
+          this.callbacks.onEvent({
+            type: 'gate-pass',
+            bonusSec: 0.5,
+            pointsDelta,
+            totalGatePoints: this.gatePoints,
+            combo: this.comboCount,
+          });
         } else {
           g.missed = true;
+          this.gatesMissed++;
           this.comboCount = 0;
+          const penaltyPoints = 15;
+          this.gatePoints -= penaltyPoints;
+          this.sound.playGateMiss();
+          this.markGateMissedVisual(g.id);
+          this.callbacks.onEvent({
+            type: 'gate-miss',
+            penaltyPoints,
+            totalGatePoints: this.gatePoints,
+          });
         }
       }
     }
@@ -1042,26 +1338,32 @@ export class SkiEngine {
       }
     }
 
-    const yaw = -Math.atan2(this.lateralVel, Math.max(8, this.forwardSpeed));
+    const pisteSlopeX = this.terrain.getCenterDerivative(this.dist);
+    const pisteFwd = Math.max(4, this.forwardSpeed * Math.cos(this.heading));
+    const worldVx = pisteSlopeX * pisteFwd + this.lateralVel;
+    const travelYaw = -Math.atan2(worldVx, pisteFwd);
+    const pisteYaw = -Math.atan(pisteSlopeX);
+    const idealSkiYaw = pisteYaw - this.heading;
+    const yaw = THREE.MathUtils.lerp(travelYaw, idealSkiYaw, this.inAir ? 0.82 : onIce ? 0.35 : 0.78);
     this.positionSkierAt(
       worldX,
       groundY + this.airHeight,
       worldZ,
       yaw,
-      input.steer,
+      this.carveLean,
       tuckFactor,
       brakeFactor
     );
     this.skierFillLight.position.set(worldX, groundY + this.airHeight + 2.8, worldZ + 2.5);
 
-    this.skiTracks.sample(worldX, groundY, worldZ, yaw, this.dist, !this.inAir, input.steer);
-    if (!this.inAir && (Math.abs(input.steer) > 0.14 || brakeFactor > 0.18)) {
-      const burstCount = Math.ceil((Math.abs(input.steer) * 1.35 + brakeFactor * 1.15) * 4.5);
+    this.skiTracks.sample(worldX, groundY, worldZ, yaw, this.dist, !this.inAir, this.carveLean, brakeFactor);
+    if (!this.inAir && (Math.abs(this.carveLean) > 0.1 || brakeFactor > 0.16)) {
+      const burstCount = Math.ceil((Math.abs(this.carveLean) * 1.85 + brakeFactor * 1.3) * 5.2);
       this.particles.emitSnowSpray(
         new THREE.Vector3(worldX, groundY, worldZ),
-        brakeFactor > 0.3 && Math.abs(input.steer) < 0.15 ? 0 : Math.sign(input.steer || 1),
+        brakeFactor > 0.3 && Math.abs(this.carveLean) < 0.12 ? 0 : Math.sign(this.carveLean || 1),
         burstCount,
-        0.78 + (this.forwardSpeed / 24) * 0.5,
+        0.82 + (this.forwardSpeed / 22) * 0.55,
         yaw
       );
     }
@@ -1070,9 +1372,11 @@ export class SkiEngine {
     if (speedKmh > this.maxSpeedKmh) this.maxSpeedKmh = speedKmh;
     this.sound.updateSkiAudio(
       this.forwardSpeed / Math.max(12, baseMaxMs),
-      Math.max(Math.abs(input.steer), brakeFactor * 0.9),
+      Math.max(Math.abs(this.carveLean), brakeFactor * 0.9),
       this.inAir,
-      true
+      true,
+      this.carveLean,
+      onIce
     );
 
     this.ghostRecordAccum += dt;
@@ -1082,7 +1386,7 @@ export class SkiEngine {
         time: this.elapsedSec,
         dist: this.dist,
         lateralX: this.lateralX,
-        lean: input.steer,
+        lean: this.carveLean,
         crouch: tuckFactor,
         airY: this.airHeight,
       });
@@ -1106,7 +1410,8 @@ export class SkiEngine {
     const camDistBack = (presetCfg.dist + speedRatio * presetCfg.distSpd) * scaleBlend;
     const camHeight = (presetCfg.height + speedRatio * presetCfg.heightSpd) * scaleBlend + this.airHeight * 0.42;
 
-    const targetCamYaw = yaw * 0.72 + THREE.MathUtils.clamp(-input.steer * 0.14, -0.16, 0.16);
+    const targetCamYaw =
+      pisteYaw + (yaw - pisteYaw) * 0.66 + THREE.MathUtils.clamp(-this.carveLean * 0.12, -0.15, 0.15);
     this.camYawSmooth = THREE.MathUtils.lerp(this.camYawSmooth, targetCamYaw, 1 - Math.exp(-9.0 * dt));
     const sinC = Math.sin(this.camYawSmooth);
     const cosC = Math.cos(this.camYawSmooth);
@@ -1249,9 +1554,12 @@ export class SkiEngine {
   public resumeAfterOffPiste(penaltySec = 3.0): void {
     if (!this.terrain || !this.playerRig) return;
 
+    this.board.resetSteerState();
     this.dist = Math.max(12, this.dist - 14);
     this.lateralX = 0;
     this.lateralVel = 0;
+    this.heading = 0;
+    this.carveLean = 0;
     this.forwardSpeed = 0;
     this.airHeight = 0;
     this.airVelY = 0;
@@ -1263,12 +1571,16 @@ export class SkiEngine {
 
     this.playerRig.root.rotation.set(0, 0, 0);
     this.playerRig.bodyPivot.rotation.set(0, 0, 0);
-    this.playerRig.leftLeg.rotation.set(0, 0, 0);
-    this.playerRig.rightLeg.rotation.set(0, 0, 0);
+    this.playerRig.leftLeg.rotation.set(0.44, 0, 0.06);
+    this.playerRig.rightLeg.rotation.set(0.44, 0, -0.06);
+    this.playerRig.leftKnee.rotation.set(-0.72, 0, 0);
+    this.playerRig.rightKnee.rotation.set(-0.72, 0, 0);
     this.playerRig.torso.rotation.set(0, 0, 0);
     this.playerRig.head.rotation.set(0, 0, 0);
     this.playerRig.leftArm.rotation.set(0, 0, 0);
     this.playerRig.rightArm.rotation.set(0, 0, 0);
+    this.playerRig.leftElbow.rotation.set(0, 0, 0);
+    this.playerRig.rightElbow.rotation.set(0, 0, 0);
 
     const p = this.terrain.getTerrainPoint(0, this.dist);
     this.positionSkierAt(p.x, p.y, p.z, 0, 0, 0, 0);
@@ -1287,6 +1599,64 @@ export class SkiEngine {
     this.emitHud();
   }
 
+  private solveBootLockedLegIK(
+    legGroup: THREE.Group,
+    kneeGroup: THREE.Group,
+    skiGroup: THREE.Group,
+    bodyPivot: THREE.Group,
+    kneeForwardHint: THREE.Vector3
+  ): void {
+    const L1 = 0.335;
+    const L2 = 0.295;
+
+    // Exakter Zielpunkt oben im Skischuhschaft (in root-Koordinaten)
+    const ankleRoot = new THREE.Vector3(0, 0.265, 0.032)
+      .applyEuler(skiGroup.rotation)
+      .add(skiGroup.position);
+
+    // Transformation in das lokale Koordinatensystem von bodyPivot
+    const invPivotQuat = new THREE.Quaternion().setFromEuler(bodyPivot.rotation).invert();
+    const ankleLocal = ankleRoot.sub(bodyPivot.position).applyQuaternion(invPivotQuat);
+
+    const hipPos = legGroup.position;
+    const vec = ankleLocal.sub(hipPos);
+    const rawDist = Math.max(0.001, vec.length());
+    const d = THREE.MathUtils.clamp(rawDist, 0.2, L1 + L2 - 0.004);
+    const dir = vec.divideScalar(rawDist);
+
+    // Knie-Beugeebene senkrecht zur Verbindungsachse Hüfte -> Sprunggelenk
+    const perp = kneeForwardHint.clone().addScaledVector(dir, -kneeForwardHint.dot(dir));
+    if (perp.lengthSq() < 1e-5) {
+      perp.set(0, 0, -1).addScaledVector(dir, -dir.z);
+    }
+    perp.normalize();
+
+    const cosAlpha = THREE.MathUtils.clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+    const alpha = Math.acos(cosAlpha);
+    const cosBeta = THREE.MathUtils.clamp((L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2), -1, 1);
+    const beta = Math.acos(cosBeta);
+
+    // uThigh = lokales -Y des Oberschenkels, nFront = lokales -Z (Knie-Vorderseite)
+    const uThigh = dir
+      .clone()
+      .multiplyScalar(Math.cos(alpha))
+      .addScaledVector(perp, Math.sin(alpha))
+      .normalize();
+    const nFront = dir
+      .clone()
+      .multiplyScalar(-Math.sin(alpha))
+      .addScaledVector(perp, Math.cos(alpha))
+      .normalize();
+
+    const yAxis = uThigh.negate();
+    const zAxis = nFront.negate();
+    const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis).normalize();
+
+    const basis = new THREE.Matrix4().makeBasis(xAxis, yAxis, zAxis);
+    legGroup.quaternion.setFromRotationMatrix(basis);
+    kneeGroup.rotation.set(-(Math.PI - beta), 0, 0);
+  }
+
   private applyCarvingRigAnimation(
     rig: AvatarRig,
     steer: number,
@@ -1296,43 +1666,85 @@ export class SkiEngine {
     inAir: boolean,
     phaseOffset = 0
   ): void {
-    // Echte alpine Hüft-/Knie-Angulation (wie auf Screenshot 1):
-    // Unterkörper legt sich stark in die Kurve, Oberkörper stabilisiert leicht dagegen!
-    rig.bodyPivot.rotation.z = -steer * 0.48;
-    rig.bodyPivot.position.y = 0.18 - tuck * 0.055 - Math.abs(steer) * 0.025;
+    const absSteer = Math.abs(steer);
+    const bumpMicro = inAir
+      ? 0
+      : Math.sin(this.globalTime * 14 + phaseOffset) * Math.min(0.018, speedMs * 0.0009);
 
-    rig.torso.rotation.x = -(0.14 + tuck * 0.52 - brake * 0.18);
-    rig.torso.rotation.z = steer * 0.19; // Hüftknick / Gegenstabilisierung
-    rig.torso.rotation.y = -steer * 0.14;
+    // 1) Dynamische Skiführung: Spurbreite weitet sich leicht beim starken Carven & Schneepflug,
+    //    kurveninnerer Ski führt nach vorn, beide Skier kanten synchron scharf auf!
+    const stanceHalf = 0.18 + absSteer * 0.036 + brake * 0.068;
+    const edgeRoll = -steer * 0.46;
+    rig.leftSki.position.set(-stanceHalf, 0.03, steer * 0.095);
+    rig.rightSki.position.set(stanceHalf, 0.03, -steer * 0.095);
+    rig.leftSki.rotation.set(0, -brake * 0.34, edgeRoll);
+    rig.rightSki.rotation.set(0, brake * 0.34, edgeRoll);
 
-    // Kurveninneres Knie beugt stärker ein, Außenbein streckt sich auf die Kante
+    // 2) Alpiner Hüftknick (Hip Angulation) + Hoch-Tief-Bewegung (Unweighting beim Kantenwechsel,
+    //    Kompression in der Kurve): Becken zieht tief ins Kurveninnere, Oberkörper bleibt ruhig & taloffen!
+    rig.bodyPivot.position.set(
+      steer * 0.045,
+      0.145 - tuck * 0.115 - absSteer * 0.055 + this.unweightOffset + bumpMicro,
+      tuck * 0.04
+    );
+    rig.bodyPivot.rotation.set(0, -steer * 0.08, -steer * 0.42);
+
+    rig.torso.rotation.x = -(0.19 + tuck * 0.54 + absSteer * 0.07 - brake * 0.14 - this.unweightOffset * 0.5);
+    rig.torso.rotation.z = steer * 0.27; // starker Hüftknick hält die Schulterachse ruhig
+    rig.torso.rotation.y = steer * 0.19; // taloffene Gegenrotation des Oberkörpers wie im Video!
+
+    // 3) Echte 2-Knochen-Knie-IK zu beiden Skischuhen:
+    //    Innenknie beugt automatisch tief ein, Außenbein streckt sich kraftvoll auf die Außenkante!
+    const leftKneeHint = new THREE.Vector3(
+      steer * 0.3 + brake * 0.24 - 0.05,
+      0.06,
+      -1.0
+    ).normalize();
+    const rightKneeHint = new THREE.Vector3(
+      steer * 0.3 - brake * 0.24 + 0.05,
+      0.06,
+      -1.0
+    ).normalize();
+    this.solveBootLockedLegIK(rig.leftLeg, rig.leftKnee, rig.leftSki, rig.bodyPivot, leftKneeHint);
+    this.solveBootLockedLegIK(rig.rightLeg, rig.rightKnee, rig.rightSki, rig.bodyPivot, rightKneeHint);
+
+    // 4) Athletische Balance-Armhaltung & getimeter Stockeinsatz am Kurveninnenarm (wie im Video!)
     const leftInner = Math.max(0, -steer);
     const rightInner = Math.max(0, steer);
-    const bumpMicro = inAir ? 0 : Math.sin(this.globalTime * 13 + phaseOffset) * Math.min(0.035, speedMs * 0.0016);
-    rig.leftLeg.rotation.x = leftInner * 0.24 + tuck * 0.2 + bumpMicro;
-    rig.rightLeg.rotation.x = rightInner * 0.24 + tuck * 0.2 - bumpMicro;
-    rig.leftLeg.rotation.z = steer * 0.08 - brake * 0.1;
-    rig.rightLeg.rotation.z = steer * 0.08 + brake * 0.1;
+    const plantL = Math.sin(this.polePlantLeft * Math.PI);
+    const plantR = Math.sin(this.polePlantRight * Math.PI);
 
-    // Skier aufkanten + Schneepflug-Stellung beim Bremsen
-    rig.leftSki.rotation.z = -steer * 0.36;
-    rig.rightSki.rotation.z = -steer * 0.36;
-    rig.leftSki.rotation.y = -brake * 0.34;
-    rig.rightSki.rotation.y = brake * 0.34;
-    rig.leftSki.position.z = steer * 0.07; // Kurveninnerer Ski schiebt leicht vor!
-    rig.rightSki.position.z = -steer * 0.07;
+    if (inAir) {
+      rig.leftArm.rotation.set(-0.78, 0, -0.34);
+      rig.rightArm.rotation.set(-0.78, 0, 0.34);
+      rig.leftElbow.rotation.set(-0.22, 0, 0);
+      rig.rightElbow.rotation.set(-0.22, 0, 0);
+    } else if (tuck > 0.28) {
+      // Aerodynamische Abfahrts-Hocke: Ellbogen eng vor die Brust, Stöcke windschnittig unterm Arm
+      rig.leftArm.rotation.set(0.46 * tuck, 0.12 * tuck, 0.14 * tuck);
+      rig.rightArm.rotation.set(0.46 * tuck, -0.12 * tuck, -0.14 * tuck);
+      rig.leftElbow.rotation.set(-0.58 * tuck, 0, 0);
+      rig.rightElbow.rotation.set(-0.58 * tuck, 0, 0);
+    } else {
+      // Außenarm weit & stabil zur Balance ausgestellt, Innenarm führt aktiv den Stockeinsatz nach vorn
+      rig.leftArm.rotation.set(
+        -0.14 - plantL * 0.48 - rightInner * 0.12,
+        0.06 * leftInner,
+        -0.14 - rightInner * 0.24 - leftInner * 0.06
+      );
+      rig.rightArm.rotation.set(
+        -0.14 - plantR * 0.48 - leftInner * 0.12,
+        -0.06 * rightInner,
+        0.14 + leftInner * 0.24 + rightInner * 0.06
+      );
+      rig.leftElbow.rotation.set(-0.16 - plantL * 0.36, 0, -plantL * 0.12);
+      rig.rightElbow.rotation.set(-0.16 - plantR * 0.36, 0, plantR * 0.12);
+    }
 
-    // Aktiver Stockeinsatz am Kurveninnenarm & Balance-Haltung am Außenarm
-    const baseArmX = inAir ? -0.82 : tuck > 0.25 ? 0.52 : -0.06;
-    rig.leftArm.rotation.x = baseArmX - leftInner * 0.28 + rightInner * 0.12;
-    rig.rightArm.rotation.x = baseArmX - rightInner * 0.28 + leftInner * 0.12;
-    rig.leftArm.rotation.z = -0.08 - Math.abs(steer) * 0.14 - (inAir ? 0.22 : 0);
-    rig.rightArm.rotation.z = 0.08 + Math.abs(steer) * 0.14 + (inAir ? 0.22 : 0);
-
-    // Blick führt in die Kurve
-    rig.head.rotation.y = -steer * 0.22;
-    rig.head.rotation.z = steer * 0.12;
-    rig.head.rotation.x = 0.08 + tuck * 0.32;
+    // 5) Blick antizipiert aktiv den nächsten Schwungscheitelpunkt
+    rig.head.rotation.y = -steer * 0.28;
+    rig.head.rotation.z = steer * 0.14;
+    rig.head.rotation.x = 0.1 + tuck * 0.34;
 
     if (rig.scarfTail) {
       rig.scarfTail.rotation.x =
@@ -1367,6 +1779,17 @@ export class SkiEngine {
     const wobble = this.crashWobbleTimer > 0 ? Math.sin(this.crashWobbleTimer * 28) * 0.32 : 0;
 
     this.playerRig.root.rotation.set(slopePitch - (this.inAir ? 0.18 : 0), yaw, wobble);
+
+    // Kühler Schnee-Kontaktschatten direkt unter den Skiern auf der Pistenoberfläche
+    const groundY = this.terrain.getHeightAtWorld(x, z);
+    const airFade = THREE.MathUtils.clamp(1 - this.airHeight * 0.35, 0.12, 1);
+    const sc = (this.playerRig.root.scale.x || 1) * (1 + this.airHeight * 0.18);
+    this.skierContactShadow.visible = true;
+    this.skierContactShadow.position.set(x + 0.18, groundY + 0.036, z + 0.08);
+    this.skierContactShadow.rotation.set(slopePitch, yaw, 0);
+    this.skierContactShadow.scale.set(sc * (1 + Math.abs(steer) * 0.18), 1, sc);
+    (this.skierContactShadow.material as THREE.MeshBasicMaterial).opacity = 0.42 * airFade;
+
     this.applyCarvingRigAnimation(
       this.playerRig,
       steer,
@@ -1378,7 +1801,7 @@ export class SkiEngine {
     );
   }
 
-  private markGatePassedVisual(gateId: number): void {
+  private markGatePassedVisual(gateId: number, side: -1 | 1 = 1, brushedOuterPole = false): void {
     const vis = this.builtWorld?.gateVisuals.get(gateId);
     if (!vis) return;
     const green = new THREE.Color('#22c55e');
@@ -1388,10 +1811,33 @@ export class SkiEngine {
       m.emissive.copy(green);
       m.emissiveIntensity = 1.1;
     });
+    if (brushedOuterPole) {
+      const outerPole = side === 1 ? vis.rightPole : vis.leftPole;
+      outerPole.rotation.x = -0.32;
+      outerPole.rotation.z = -side * 0.16;
+    }
     const bm = vis.banner.material as THREE.MeshStandardMaterial;
     bm.color.copy(green);
     bm.emissive.copy(green);
-    bm.emissiveIntensity = 0.7;
+    bm.emissiveIntensity = 0.75;
+  }
+
+  private markGateMissedVisual(gateId: number): void {
+    const vis = this.builtWorld?.gateVisuals.get(gateId);
+    if (!vis) return;
+    const missCol = new THREE.Color('#64748b');
+    const missGlow = new THREE.Color('#ef4444');
+    [vis.leftPole, vis.rightPole].forEach((pole, idx) => {
+      pole.rotation.z = idx === 0 ? 0.16 : -0.16;
+      const m = pole.material as THREE.MeshStandardMaterial;
+      m.color.copy(missCol);
+      m.emissive.copy(missGlow);
+      m.emissiveIntensity = 0.45;
+    });
+    const bm = vis.banner.material as THREE.MeshStandardMaterial;
+    bm.color.copy(missCol);
+    bm.emissive.copy(missGlow);
+    bm.emissiveIntensity = 0.35;
   }
 
   private animateObstacleHit(obstacleId: number, kind: 'snowman' | 'tree' | 'boulder'): void {
@@ -1422,9 +1868,16 @@ export class SkiEngine {
 
   private finishRun(): void {
     if (!this.activeSlope || !this.currentParticipant) return;
+    const missedArena = Math.abs(this.lateralX) > 7.6;
+    this.finishedOutsideArena = missedArena;
     this.mode = 'finish-orbit';
     this.sound.updateSkiAudio(0, 0, false, false);
-    this.sound.playFinishFanfare();
+    if (missedArena) {
+      this.sound.playLiftTumble();
+    } else {
+      this.sound.playFinishFanfare();
+      this.sound.playFinishCrowdCheer();
+    }
 
     this.recordedGhost.push({
       time: this.elapsedSec,
@@ -1435,6 +1888,7 @@ export class SkiEngine {
       airY: 0,
     });
 
+    // Zeit & Punkte bleiben auch dann voll erhalten, wenn man neben der Ziel-Arena einschlägt!
     const gateBonusSec = this.gatesHit * 0.5;
     const finalTime = Math.max(1.0, this.elapsedSec - gateBonusSec);
 
@@ -1447,16 +1901,26 @@ export class SkiEngine {
       gateBonusSec,
       finalTime,
       gatesHit: this.gatesHit,
+      gatesMissed: this.gatesMissed,
       gatesTotal: this.activeSlope.gateCount,
+      gatePoints: this.gatePoints,
       maxSpeedKmh: Math.round(this.maxSpeedKmh),
       crashes: this.crashes,
       offPisteFalls: this.offPisteFalls,
+      missedArena,
       pointsEarned: 0,
       ghostFrames: this.recordedGhost,
     };
 
     this.emitHud();
-    this.triggerFireworks();
+    if (!missedArena) {
+      this.triggerFireworks();
+    } else if (this.terrain) {
+      const wx = this.terrain.getCenterX(this.dist) + this.lateralX;
+      const wz = -this.dist;
+      const wy = this.terrain.getHeightAtWorld(wx, wz);
+      this.particles.emitSnowSpray(new THREE.Vector3(wx, wy + 0.2, wz), Math.sign(this.lateralX) as -1 | 1, 32, 1.6);
+    }
     this.callbacks.onEvent({ type: 'finish', result });
   }
 
@@ -1473,24 +1937,50 @@ export class SkiEngine {
   private updateFinishOrbit(dt: number): void {
     if (!this.playerRig || !this.terrain || !this.activeSlope) return;
 
-    this.forwardSpeed = Math.max(0, this.forwardSpeed - 12 * dt);
-    this.dist += this.forwardSpeed * dt;
+    const maxStopDist = this.activeSlope.length + 11.5;
+    if (this.dist >= maxStopDist) {
+      this.forwardSpeed = 0;
+    } else {
+      this.forwardSpeed = Math.max(0, this.forwardSpeed - 13.5 * dt);
+    }
+    this.dist = Math.min(maxStopDist, this.dist + this.forwardSpeed * dt);
+    if (this.finishedOutsideArena) {
+      // Außerhalb der Ziel-Arena (direkt neben Schirmbar oder Schleppliftstation) ausbremsen!
+      const side = this.lateralX < 0 ? -1 : 1;
+      this.lateralX = side * Math.max(10.6, Math.min(18.0, Math.abs(this.lateralX)));
+    } else {
+      // Beim Ausbremsen sanft in die Mitte der Ziel-Zuschauer-Arena einschwingen
+      if (this.forwardSpeed > 0.4) {
+        this.lateralX = THREE.MathUtils.lerp(this.lateralX, 0, 1 - Math.exp(-2.2 * dt));
+      }
+      this.lateralX = THREE.MathUtils.clamp(this.lateralX, -5.5, 5.5);
+    }
+
     const wx = this.terrain.getCenterX(this.dist) + this.lateralX;
     const wz = -this.dist;
     const wy = this.terrain.getHeightAtWorld(wx, wz);
-    this.positionSkierAt(wx, wy, wz, 0, 0, 0, this.forwardSpeed > 1 ? 0.6 : 0);
+    this.positionSkierAt(wx, wy, wz, 0, 0, 0, this.forwardSpeed > 1 ? 0.65 : 0);
 
-    // Jubel-Pose mit gehobenen Armen im Ziel!
+    // Jubel-Pose mit gehobenen Armen inmitten der Zuschauer-Arena!
     this.playerRig.leftArm.rotation.x = -2.2 + Math.sin(this.globalTime * 8) * 0.18;
     this.playerRig.rightArm.rotation.x = -2.2 + Math.cos(this.globalTime * 8) * 0.18;
 
-    const angle = this.globalTime * 0.45;
-    const targetPos = new THREE.Vector3(wx + Math.sin(angle) * 7.5, wy + 3.2, wz - Math.cos(angle) * 6.5);
-    const targetLook = new THREE.Vector3(wx, wy + 1.1, wz);
+    // Panorama-Schwenk hinter/neben dem Skifahrer mit weitem Blick auf Après-Ski-Hütte, Schirmbar, Mitspieler & Schleppliftstation!
+    const sweep = Math.sin(this.globalTime * 0.46) * 0.72;
+    const targetPos = new THREE.Vector3(
+      wx + Math.sin(sweep) * 9.2,
+      wy + 3.45,
+      wz + Math.cos(sweep) * 9.4
+    );
+    const targetLook = new THREE.Vector3(wx, wy + 1.45, wz - 4.8);
     this.camPosSmooth.lerp(targetPos, 1 - Math.exp(-3.5 * dt));
     this.camLookSmooth.lerp(targetLook, 1 - Math.exp(-4.5 * dt));
     this.camera.position.copy(this.camPosSmooth);
     this.camera.lookAt(this.camLookSmooth);
+    if (Math.abs(this.camera.fov - 62) > 0.2) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, 62, 1 - Math.exp(-4 * dt));
+      this.camera.updateProjectionMatrix();
+    }
 
     this.fireworkTimer += dt;
     if (this.fireworkTimer > 1.35) {
@@ -1531,7 +2021,9 @@ export class SkiEngine {
       speedKmh: Math.round(this.forwardSpeed * 3.6),
       progress: THREE.MathUtils.clamp(this.dist / len, 0, 1),
       gatesHit: this.gatesHit,
+      gatesMissed: this.gatesMissed,
       gatesTotal: this.activeSlope?.gateCount ?? 0,
+      gatePoints: this.gatePoints,
       gateBonusSec: this.gatesHit * 0.5,
       ghostDeltaSec,
       comboCount: this.comboCount,
@@ -1544,6 +2036,7 @@ export class SkiEngine {
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
     window.removeEventListener('resize', this.handleResize);
+    this.clearSpectators();
     this.builtWorld?.dispose();
     this.liftScene.disposeContent();
     this.apresSkiScene.disposeContent();

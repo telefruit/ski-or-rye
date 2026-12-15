@@ -327,6 +327,11 @@ export class ApresSkiScene {
         hairStyle: part.hairStyle,
         hairColor: part.hairColor,
       });
+      rig.leftSki.visible = false;
+      rig.rightSki.visible = false;
+      rig.poles.forEach((p) => {
+        p.visible = false;
+      });
       attachFloatingBadge(rig.root, part.name, part.color);
 
       // Becher in die rechte Hand setzen

@@ -13,12 +13,17 @@ export interface AvatarRig {
   bodyPivot: THREE.Group;
   leftLeg: THREE.Group;
   rightLeg: THREE.Group;
+  leftKnee: THREE.Group;
+  rightKnee: THREE.Group;
   torso: THREE.Group;
   head: THREE.Group;
   leftArm: THREE.Group;
   rightArm: THREE.Group;
+  leftElbow: THREE.Group;
+  rightElbow: THREE.Group;
   leftSki: THREE.Group;
   rightSki: THREE.Group;
+  poles: THREE.Object3D[];
   scarfTail: THREE.Mesh | null;
   hairParts: THREE.Object3D[];
 }
@@ -328,32 +333,46 @@ export function buildAvatarRig(appearance: AvatarAppearance): AvatarRig {
   const hatMat = makeMat(def.helmetOrHatColor, 0.48);
   const gloveMat = makeMat('#18212f', 0.65);
 
-  // ─────────── Natürliche menschliche Beine mit eigenem Gelenk-Group pro Bein ───────────
-  const buildLeg = (side: -1 | 1): THREE.Group => {
+  // ─────────── Echt artikulierte 2-Segment-Beine (Oberschenkel + Kniegelenk + Unterschenkel) ───────────
+  const THIGH_LEN = 0.335;
+  const SHIN_LEN = 0.295;
+
+  const buildLeg = (side: -1 | 1): { legGroup: THREE.Group; kneeGroup: THREE.Group } => {
     const legGroup = new THREE.Group();
-    legGroup.position.set(side * 0.13, 0.72, 0.05);
+    legGroup.position.set(side * 0.135, 0.72, 0.04);
 
-    // Koordinaten relativ zur Hüfte (0,0,0) → Knie leicht gebeugt nach vorn → Knöchel exakt über dem Schuh
-    const hip = new THREE.Vector3(0, 0, 0);
-    const knee = new THREE.Vector3(side * 0.035, -0.29, -0.15);
-    const ankle = new THREE.Vector3(side * 0.05, -0.54, -0.02);
+    const hipOrigin = new THREE.Vector3(0, 0, 0);
+    const kneePos = new THREE.Vector3(0, -THIGH_LEN, 0);
+    legGroup.add(jointSphere(hipOrigin, 0.103, pantsMat));
+    legGroup.add(limbBetween(hipOrigin, kneePos, 0.105, 0.083, pantsMat, 26));
 
-    legGroup.add(jointSphere(hip, 0.102, pantsMat));
-    legGroup.add(limbBetween(hip, knee, 0.104, 0.082, pantsMat, 26));
-    legGroup.add(jointSphere(knee, 0.081, pantsMat));
-    legGroup.add(limbBetween(knee, ankle, 0.08, 0.072, pantsMat, 26));
+    const kneeGroup = new THREE.Group();
+    kneeGroup.position.copy(kneePos);
+    const kneeOrigin = new THREE.Vector3(0, 0, 0);
+    const anklePos = new THREE.Vector3(0, -SHIN_LEN, 0);
+    kneeGroup.add(jointSphere(kneeOrigin, 0.082, pantsMat));
+    kneeGroup.add(limbBetween(kneeOrigin, anklePos, 0.081, 0.072, pantsMat, 26));
 
-    // Hosen-Schneefang / Saum über dem Skischuhschaft
-    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.094, 0.08, 24), pantsMat);
-    cuff.position.set(ankle.x, ankle.y + 0.04, ankle.z);
-    cuff.rotation.x = -0.2;
-    legGroup.add(cuff);
+    // Hosen-Schneefang / Saum sauber über dem Skischuhschaft
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.089, 0.095, 0.085, 24), pantsMat);
+    cuff.position.set(0, -SHIN_LEN + 0.032, 0);
+    kneeGroup.add(cuff);
 
-    return legGroup;
+    legGroup.add(kneeGroup);
+
+    // Sportliche Grundstellung (für Studio-Vorschau, Lift & Après-Ski)
+    legGroup.rotation.set(0.44, 0, -side * 0.06);
+    kneeGroup.rotation.set(-0.72, 0, 0);
+
+    return { legGroup, kneeGroup };
   };
 
-  const leftLeg = buildLeg(-1);
-  const rightLeg = buildLeg(1);
+  const builtLeftLeg = buildLeg(-1);
+  const builtRightLeg = buildLeg(1);
+  const leftLeg = builtLeftLeg.legGroup;
+  const rightLeg = builtRightLeg.legGroup;
+  const leftKnee = builtLeftLeg.kneeGroup;
+  const rightKnee = builtRightLeg.kneeGroup;
   bodyPivot.add(leftLeg, rightLeg);
 
   // Hüft-/Gesäßpartie mit realistischer menschlicher Form (verbindet Beine und Oberkörper nahtlos)
@@ -532,67 +551,83 @@ export function buildAvatarRig(appearance: AvatarAppearance): AvatarRig {
   const poleBasketMat = makeMat('#0f172a', 0.5, 0.2);
   const poleGripMat = makeMat('#0f172a', 0.62, 0.1);
 
-  const buildArm = (side: -1 | 1): THREE.Group => {
+  const poles: THREE.Object3D[] = [];
+
+  const buildArm = (side: -1 | 1): { armGroup: THREE.Group; elbowGroup: THREE.Group } => {
     const armGroup = new THREE.Group();
     armGroup.position.set(side * 0.232, 0.52, 0);
 
-    // Sportliche Skihaltung wie in Screenshot 1 & 2: Ellbogen leicht außen, Hände vor der Hüfte
+    // Sportliche Skihaltung: Oberarm + artikuliertes Ellbogengelenk für echten Stockeinsatz!
     const shoulderP = new THREE.Vector3(0, 0, 0);
-    const elbow = new THREE.Vector3(side * 0.105, -0.23, -0.04);
-    const wrist = new THREE.Vector3(side * 0.085, -0.4, -0.22);
+    const elbowPos = new THREE.Vector3(side * 0.105, -0.23, -0.04);
 
     armGroup.add(jointSphere(shoulderP, 0.068, jacketMat));
-    armGroup.add(limbBetween(shoulderP, elbow, 0.068, 0.058, jacketMat, 24));
-    armGroup.add(jointSphere(elbow, 0.058, jacketMat));
-    armGroup.add(limbBetween(elbow, wrist, 0.057, 0.049, jacketMat, 24));
+    armGroup.add(limbBetween(shoulderP, elbowPos, 0.068, 0.058, jacketMat, 24));
 
-    const cuffDir = new THREE.Vector3().subVectors(wrist, elbow).normalize();
+    const elbowGroup = new THREE.Group();
+    elbowGroup.position.copy(elbowPos);
+    const elbowOrigin = new THREE.Vector3(0, 0, 0);
+    const wrist = new THREE.Vector3(-side * 0.02, -0.17, -0.18);
+
+    elbowGroup.add(jointSphere(elbowOrigin, 0.058, jacketMat));
+    elbowGroup.add(limbBetween(elbowOrigin, wrist, 0.057, 0.049, jacketMat, 24));
+
+    const cuffDir = new THREE.Vector3().subVectors(wrist, elbowOrigin).normalize();
     const sleeveCuff = new THREE.Mesh(
       new THREE.CylinderGeometry(0.052, 0.052, 0.036, 20),
       isSweater ? makeMat(def.jacketColor, 0.9) : gloveMat
     );
     sleeveCuff.position.copy(wrist).addScaledVector(cuffDir, -0.015);
     sleeveCuff.quaternion.setFromUnitVectors(UP, cuffDir);
-    armGroup.add(sleeveCuff);
+    elbowGroup.add(sleeveCuff);
 
     // Skihandschuh mit Daumen
     const glove = new THREE.Mesh(new THREE.SphereGeometry(0.052, 20, 16), gloveMat);
     glove.scale.set(0.92, 1.0, 1.25);
     glove.position.copy(wrist).addScaledVector(cuffDir, 0.038);
-    armGroup.add(glove);
+    elbowGroup.add(glove);
 
     const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, 0.035, 6, 10), gloveMat);
     thumb.position.copy(glove.position).add(new THREE.Vector3(-side * 0.032, 0.016, -0.025));
     thumb.rotation.set(0.55, 0, side * 0.55);
-    armGroup.add(thumb);
+    elbowGroup.add(thumb);
 
-    // Schlanker Alpin-Skistock schräg nach außen-hinten wie auf beiden Referenz-Screenshots!
+    // Schlanker Alpin-Skistock schräg nach außen-hinten wie im Video!
+    const poleHolder = new THREE.Group();
     const gripCenter = glove.position.clone();
-    const poleDir = new THREE.Vector3(side * 0.36, -0.68, 0.64).normalize();
-    const poleLen = 1.16;
+    const poleDir = new THREE.Vector3(side * 0.38, -0.66, 0.65).normalize();
+    const poleLen = 1.18;
     const gripTop = gripCenter.clone().addScaledVector(poleDir, -0.065);
     const gripBottom = gripCenter.clone().addScaledVector(poleDir, 0.085);
-    armGroup.add(limbBetween(gripTop, gripBottom, 0.018, 0.016, poleGripMat, 14));
+    poleHolder.add(limbBetween(gripTop, gripBottom, 0.018, 0.016, poleGripMat, 14));
 
     const poleTip = gripCenter.clone().addScaledVector(poleDir, poleLen);
-    armGroup.add(limbBetween(gripBottom, poleTip, 0.0085, 0.006, poleShaftMat, 12));
+    poleHolder.add(limbBetween(gripBottom, poleTip, 0.0085, 0.006, poleShaftMat, 12));
 
     // Schneeteller + Stahlspitze
     const basket = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.01, 20), poleBasketMat);
     basket.position.copy(gripCenter).addScaledVector(poleDir, poleLen - 0.075);
     basket.quaternion.setFromUnitVectors(UP, poleDir);
-    armGroup.add(basket);
+    poleHolder.add(basket);
 
     const strap = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.0045, 8, 18), poleGripMat);
     strap.position.copy(gripTop).add(new THREE.Vector3(0, 0.01, 0.01));
     strap.rotation.y = Math.PI / 2;
-    armGroup.add(strap);
+    poleHolder.add(strap);
 
-    return armGroup;
+    elbowGroup.add(poleHolder);
+    poles.push(poleHolder);
+
+    armGroup.add(elbowGroup);
+    return { armGroup, elbowGroup };
   };
 
-  const leftArm = buildArm(-1);
-  const rightArm = buildArm(1);
+  const builtLeftArm = buildArm(-1);
+  const builtRightArm = buildArm(1);
+  const leftArm = builtLeftArm.armGroup;
+  const rightArm = builtRightArm.armGroup;
+  const leftElbow = builtLeftArm.elbowGroup;
+  const rightElbow = builtRightArm.elbowGroup;
   torso.add(leftArm, rightArm);
 
   // ─────────── Menschlicher Hals, Kopf & Gesicht (natürliche Kopfgröße!) ───────────
@@ -751,12 +786,17 @@ export function buildAvatarRig(appearance: AvatarAppearance): AvatarRig {
     bodyPivot,
     leftLeg,
     rightLeg,
+    leftKnee,
+    rightKnee,
     torso,
     head,
     leftArm,
     rightArm,
+    leftElbow,
+    rightElbow,
     leftSki,
     rightSki,
+    poles,
     scarfTail,
     hairParts,
   };

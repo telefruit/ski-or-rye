@@ -1,0 +1,133 @@
+name: Build & Release Executables (Windows & Linux)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag to publish (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (.AppImage & .deb)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Linux AppImage dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Build Linux executables
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:linux
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-executables
+          path: |
+            release/Ski-or-Rye-*.AppImage
+            release/Ski-or-Rye-*.deb
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (Portable .exe & Setup .exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Build Windows executables
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run dist:win
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-executables
+          path: |
+            release/Ski-or-Rye-*.exe
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built executables
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release files
+        run: ls -lh release-assets/
+
+      - name: Determine release tag
+        id: tag
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "name=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${{ inputs.tag_name || 'v1.0.0' }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or Update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          name: "⛷️ Ski or Rye ${{ steps.tag.outputs.name }} (Windows & Linux)"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## 🇩🇪 Download & Spielstart (Windows & Linux)
+            Fertige Desktop-Versionen von **Ski or Rye** – inklusive 3D-Carving-Grafik, Skigeräuschen, Ziel-Arena-Jubel, 130-BPM Après-Ski-Hit und direkter USB-Unterstützung für das **ESP32 + MPU6050 Balance-Board** (oder Tastatursteuerung):
+
+            - **🪟 Windows 10 / 11 (64-Bit):**
+              - `Ski-or-Rye-*-Windows-Portable.exe` – **Ohne Installation:** Einfach herunterladen und per Doppelklick starten! *(Bei Windows SmartScreen-Hinweis auf „Weitere Informationen“ → „Trotzdem ausführen“ klicken.)*
+              - `Ski-or-Rye-*-Windows-Setup.exe` – Klassischer Windows-Installer inkl. Desktop-Verknüpfung.
+            - **🐧 Linux (64-Bit):**
+              - `Ski-or-Rye-*-Linux-x86_64.AppImage` – Universal für alle Linux-Distributionen:
+                ```bash
+                chmod +x Ski-or-Rye-*-Linux-x86_64.AppImage
+                ./Ski-or-Rye-*-Linux-x86_64.AppImage
+                ```
+              - `Ski-or-Rye-*-Linux-amd64.deb` – Paket für Ubuntu / Debian / Linux Mint (`sudo apt install ./Ski-or-Rye-*-Linux-amd64.deb`).
+
+            ---
+
+            ## 🇬🇧 Standalone Desktop Downloads (Windows & Linux)
+            Ready-to-play desktop builds with full 3D WebGL, procedural audio, and native USB Web Serial support for the **ESP32 + MPU6050 Balance Board** (or keyboard fallback):
+            - **🪟 Windows (x64):** `Windows-Portable.exe` *(zero install, double-click to play)* or `Windows-Setup.exe` *(installer)*.
+            - **🐧 Linux (x86_64):** `.AppImage` *(universal single-file binary)* or `.deb` *(Ubuntu / Debian)*.
+          files: |
+            release-assets/Ski-or-Rye-*

@@ -3,9 +3,10 @@
 > **The Open-Source 3D Family Ski & Après-Ski Party Game controlled by a DIY ESP32 + MPU6050 Balance Board** *(inspired by the 90s cult classic "Ski or Die")*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Download Windows & Linux](https://img.shields.io/github/v/release/telefruit/ski-or-rye?label=Download%20%28Win%20.exe%20%2F%20Linux%20.AppImage%29&color=16a34a)](https://github.com/telefruit/ski-or-rye/releases/latest)
 [![Built with Three.js & TypeScript](https://img.shields.io/badge/Three.js-TypeScript-0ea5e9.svg)](package.json)
 [![Hardware: ESP32 + MPU6050](https://img.shields.io/badge/Hardware-ESP32%20%2B%20MPU6050-orange.svg)](esp32-firmware/WIRING_AND_BOARD.md)
-[![Buy us a Jagertee](https://img.shields.io/badge/Buy%20us%20a-Jagertee%20%F0%9F%A5%83-d97706.svg)](#-buy-us-a-jagertee--spendier-uns-einen-jagertee)
+[![Buy us a Jagertee](https://img.shields.io/badge/Buy%20us%20a-Jagertee%20%F0%9F%A5%83-d97706.svg)](https://www.paypal.biz/axtmannmedien)
 
 [🇬🇧 English](#-english) · [🇩🇪 Deutsch](#-deutsch)
 
@@ -29,7 +30,12 @@
 - **Après-Ski & Jagertee Party Mode (Optional at Tournament Start):** Enable Schlepplift mishaps (3 wildness levels: *Cozy*, *Party*, *Wild*)! Random T-bar ejections toss riders comedically into a snowbank and offer a warm-up pitstop at the 3D Schirmbar. After the finals, gather around the campfire for performance-based toasts (**Jagertee** for adults, **Kinderpunsch** automatically for kids) and spin the personalized **Après-Ski Wheel of Fun**!
 - **5-Language Live Switcher (🇩🇪 DE · 🇬🇧 EN · 🇫🇷 FR · 🇮🇹 IT · 🇳🇱 NL):** Instant switching across menus, character names, slalom HUD, 3D banners, and Dutch Après-Ski party humor!
 
-### 🚀 Quick Start
+### 📥 Download Standalone Desktop Game (Windows & Linux)
+No Node.js or browser setup required — grab the ready-to-play desktop executable from [**GitHub Releases**](https://github.com/telefruit/ski-or-rye/releases/latest) (includes full 3D WebGL, audio & native USB support for the ESP32 Balance Board):
+- **🪟 Windows (10 / 11 x64):** `Ski-or-Rye-*-Windows-Portable.exe` *(no installation, double-click & play)* or `Ski-or-Rye-*-Windows-Setup.exe` *(Installer)*
+- **🐧 Linux (x86_64):** `Ski-or-Rye-*-Linux-x86_64.AppImage` *(`chmod +x` & run on any distro)* or `Ski-or-Rye-*-Linux-amd64.deb` *(Ubuntu / Debian)*
+
+### 🚀 Quick Start (From Source)
 ```bash
 git clone https://github.com/telefruit/ski-or-rye.git
 cd ski-or-rye
@@ -70,7 +76,12 @@ Open the local URL shown by Vite in **Google Chrome** or **Microsoft Edge** (Chr
 - **Après-Ski & Jagertee-Trinkspiel (beim Turnierstart wählbar):** Zufällige komödiantische **Schlepplift-Abflüge** sorgen für spontane Boxenstopps an der beleuchteten 3D-Schirmbar; nach dem Finale wartet die gemeinsame Lagerfeuer-Abrechnung (**🥃 Jagertee** für Erwachsene, **☕ Kinderpunsch** automatisch für Kinder) inklusive **Jagertee-Glücksrad**.
 - **5 Sprachen live umschaltbar (🇩🇪 DE · 🇬🇧 EN · 🇫🇷 FR · 🇮🇹 IT · 🇳🇱 NL):** Sofortiger Sprachwechsel inklusive authentischem holländischem Après-Ski-Party-Humor!
 
-### 🚀 Schnellstart (Lokal am Laptop)
+### 📥 Download für Windows & Linux (Ohne Installation spielbar!)
+Fertige Desktop-Versionen (inkl. 3D-Grafik, Sound & direkter USB-Unterstützung für das ESP32 Balance-Board) stehen unter [**GitHub Releases**](https://github.com/telefruit/ski-or-rye/releases/latest) zum Download bereit:
+- **🪟 Windows (10 / 11 64-Bit):** `Ski-or-Rye-*-Windows-Portable.exe` *(direkt per Doppelklick starten)* oder `Ski-or-Rye-*-Windows-Setup.exe` *(Installer)*
+- **🐧 Linux (64-Bit):** `Ski-or-Rye-*-Linux-x86_64.AppImage` *(ausführbar machen & direkt starten)* oder `Ski-or-Rye-*-Linux-amd64.deb` *(Ubuntu / Debian Paket)*
+
+### 🚀 Schnellstart (Aus dem Quellcode)
 ```bash
 git clone https://github.com/telefruit/ski-or-rye.git
 cd ski-or-rye
